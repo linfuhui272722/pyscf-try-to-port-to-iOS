@@ -65,7 +65,9 @@ do {
     expect(caps.engine.available, "engine reports available")
     expect(!caps.engine.version.isEmpty, "engine version present (\(caps.engine.version))")
     expect(!caps.basisSets.isEmpty, "basis sets present (\(caps.basisSets.count))")
+    expect(!caps.periodicBasisSets.isEmpty, "periodic basis sets present (\(caps.periodicBasisSets.count))")
     expect(caps.methods.contains("scf"), "methods list includes scf")
+    expect(caps.methods.contains("density_surface"), "methods list includes density_surface")
 }
 
 print("elements")

@@ -309,3 +309,50 @@ def test_capabilities_advertise_e2():
     methods = capabilities.get("methods", [])
     assert "e2" in methods
     assert "perturbation" in methods
+
+
+def test_kind_is_case_insensitive_in_returned_label():
+    """Passing uppercase 'CLPO' must report kind='CLPO', not fall back to 'LPO'."""
+    mf, atoms = _water("6-31g")
+    orbs = localized_orbitals.lewis_orbitals(mf, atoms, kind="CLPO")
+    assert orbs is not None
+    assert orbs["kind"] == "CLPO", orbs["kind"]
+    res = e2.compute(mf, atoms, kind="CLPO")
+    assert res["kind"] == "CLPO", res["kind"]
+
+
+def test_water_c2v_symmetry_is_preserved_in_labeled_interactions():
+    """Equivalent O-H bonds/antibonds in C2v water must have equal E(2) energies."""
+    mf, atoms = _water("6-31g")
+    result = e2.compute(mf, atoms, threshold_kcal=0.0)
+    by_pair = {}
+    for inter in result["interactions"]:
+        key = (inter["donorLabel"], inter["donorType"], inter["acceptorLabel"], inter["acceptorType"])
+        by_pair.setdefault(key, []).append(inter["energyKcal"])
+        # Energies in interactions must match the orbital table entries.
+        donor_orb = result["orbitals"][inter["donor"]]
+        acc_orb = result["orbitals"][inter["acceptor"]]
+        assert abs(inter["donorEnergy"] - donor_orb["energy"]) < 1e-7
+        assert abs(inter["acceptorEnergy"] - acc_orb["energy"]) < 1e-7
+
+    # O1-H2 bonding -> H3 rydberg must equal O1-H3 bonding -> H2 rydberg.
+    h2_to_h3 = sorted(by_pair.get(("O1-H2", "bonding", "H3", "rydberg"), []))
+    h3_to_h2 = sorted(by_pair.get(("O1-H3", "bonding", "H2", "rydberg"), []))
+    assert h2_to_h3 and h3_to_h2
+    assert np.allclose(h2_to_h3, h3_to_h2, atol=1e-4), (h2_to_h3, h3_to_h2)
+
+
+def test_open_shell_rohf_is_refused():
+    """Open-shell ROHF has a 2D Fock matrix but is still open-shell and must be refused."""
+    mol = gto.M(atom=WATER, basis="6-31g", spin=2, charge=0, verbose=0)
+    mf = scf.ROHF(mol).run()
+    atoms = [
+        {"element": mol.atom_symbol(i), "z": mol.atom_charge(i), "xyz": list(mol.atom_coords()[i])}
+        for i in range(mol.natm)
+    ]
+    try:
+        e2.compute(mf, atoms)
+    except ValueError as exc:
+        assert "closed-shell" in str(exc), exc
+    else:
+        raise AssertionError("an open-shell ROHF reference should be refused")

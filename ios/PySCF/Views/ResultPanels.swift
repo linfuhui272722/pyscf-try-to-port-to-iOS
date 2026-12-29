@@ -397,6 +397,18 @@ struct OptimisationPanel: View {
                              String(format: "%.1f s", optimisation.wallTimeMs / 1000))
                 }
 
+                if optimisation.periodic, let cell = optimisation.cell {
+                    Divider()
+                    MetricRow(label: L("results.cell.dimension"),
+                              value: LF("results.cell.dimensionValue", cell.dimension))
+                    MetricRow(label: L("results.cell.lengths"), value: cell.lengthsAndAngles)
+                    MetricRow(label: L("results.cell.kpoints"),
+                              value: LF("results.cell.kpointsValue", cell.nKpts, cell.kmeshText))
+                    Text(L("results.optimisation.periodicNote"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Divider()
 
                 Text(L("results.optimisation.coordinates"))
@@ -471,7 +483,11 @@ struct PerturbationPanel: View {
     var body: some View {
         Panel(title: L("results.e2"), systemImage: "arrow.triangle.branch") {
             kindPicker
-            if model.isLoadingPerturbation {
+            if model.result?.periodic == true {
+                Text(L("results.e2.periodicUnsupported"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if model.isLoadingPerturbation {
                 HStack(spacing: 8) {
                     ProgressView()
                     Text(L("results.e2.running")).font(.callout).foregroundStyle(.secondary)
@@ -484,16 +500,31 @@ struct PerturbationPanel: View {
                 Text(L("results.e2.prompt"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                Button {
+                    Task { await model.loadPerturbation(kind: model.perturbationKind) }
+                } label: {
+                    Label(LF("results.e2.compute", model.perturbationKind.uppercased()),
+                          systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isBusy || model.isLoadingPerturbation)
             }
         }
     }
 
-    /// The orbital-set choice. CLPO and LPO give different numbers, so the
-    /// selection is visible and switching refetches rather than relabelling.
+    /// The orbital-set choice. Before the first run, changing the picker selects
+    /// which orbital set the Compute button will analyse (so the default CLPO is
+    /// reachable on the very first tap); once loaded, switching refetches.
     private var kindPicker: some View {
         Picker(L("results.e2.orbitals"), selection: Binding(
             get: { model.perturbationKind },
-            set: { chosen in Task { await model.loadPerturbation(kind: chosen) } }
+            set: { chosen in
+                model.perturbationKind = chosen
+                if model.perturbation != nil {
+                    Task { await model.loadPerturbation(kind: chosen) }
+                }
+            }
         )) {
             Text(L("results.e2.clpo")).tag("clpo")
             Text(L("results.e2.lpo")).tag("lpo")

@@ -359,7 +359,7 @@ def lewis_orbitals(
     if not columns:
         return None
     return {
-        "kind": "CLPO" if kind == "clpo" else "LPO",
+        "kind": "CLPO" if str(kind).lower() == "clpo" else "LPO",
         "coefficients": np.array(columns).T,
         "occupancies": np.array(occupancies),
         "types": kinds,

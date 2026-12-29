@@ -15,30 +15,23 @@ obvious from the result — see the note on ``localized_orbitals.lewis_orbitals`
 In short:
 
 * The donors and acceptors are the **Lewis orbitals** — bonds, lone pairs and
-  their antibond and Rydberg partners — not canonical molecular orbitals.  The
-  two canonical spaces are individually orthonormal but not orthogonal to each
-  other, and for a converged reference the coupling *within* them vanishes
-  anyway: Brillouin's theorem makes the canonical occupied-virtual Fock block
-  zero, so a canonical E(2) would report essentially nothing while the
-  stabilisation it is meant to measure is real.  Measured on water in 6-31G the
-  canonical block is 2e-7 against a Lewis coupling of 7e-2.
+  their antibond and Rydberg partners — not canonical molecular orbitals.  For
+  a converged reference, Brillouin's theorem makes the canonical occupied-virtual
+  Fock block zero, so a canonical E(2) would report essentially nothing while
+  the stabilisation it is meant to measure is real.
 * The Lewis orbitals are orthonormal across the whole molecule, so the matrix
-  element is the interaction and nothing else.  That is the property being
-  relied on here.
+  element is the interaction and nothing else.
 
 The energy denominators are the diagonal Fock elements in the same orbital set.
-For a localised orbital that diagonal is not an orbital energy a user would
-recognise, and it is not meant to be: it is the expectation value of the Fock
-operator in that orbital, which is what the perturbation series requires.
+Only same-atom degenerate manifolds (an atom's Rydberg set, or multiple lone
+pairs on the same atom) are rotated to diagonalise the Fock matrix within
+themselves; bonds and antibonds are never mixed across centres or types, so
+every orbital keeps its true localised character, label, type, occupancy and
+molecular symmetry.
 
-Both sets are rotated to diagonalise the Fock matrix within themselves before
-the sum is formed; ``_fock_adapt`` explains why that is necessary and not
-cosmetic.
-
-Only closed-shell references are analysed.  An unrestricted reference has
-separate alpha and beta Fock matrices and separate Lewis structures, and pairing
-one spin's Fock matrix with the total-density orbitals would give a number that
-looks plausible and is not; the analysis declines instead.
+Only closed-shell references are analysed.  An open-shell reference (UHF, UKS,
+or ROHF with unpaired electrons) has separate alpha and beta spin structures
+and is declined.
 """
 
 from __future__ import annotations
@@ -66,11 +59,14 @@ _DONOR_TYPES = ("bonding", "lonePair")
 #: empty or nearly so.
 _ACCEPTOR_TYPES = ("antiBonding", "rydberg")
 
+#: Same-atom single-centre orbital types whose basis inside one atom is only
+#: defined up to an intra-manifold rotation.  Diagonalising the Fock matrix
+#: strictly within each ``(type, label)`` group fixes that gauge without mixing
+#: distinct atoms, bonds, or orbital types.
+_ADAPT_TYPES = ("lonePair", "rydberg")
+
 #: Interactions weaker than this are left out of the returned table; they are
-#: still counted in the total.  The figure is in kcal/mol, which is the unit the
-#: energies are quoted in, and it sits below NBO's own default listing threshold
-#: of 0.5 kcal/mol so nothing a chemist would quote is dropped while the payload
-#: stays small enough for a phone.
+#: still counted in the total.
 _DEFAULT_THRESHOLD_KCAL = 0.05
 
 #: Cap on the number of interactions returned, largest first.
@@ -78,13 +74,14 @@ _DEFAULT_MAX_INTERACTIONS = 200
 
 
 def _symmetrised_fock(mf) -> np.ndarray:
-    """The Fock matrix, symmetrised.
-
-    A converged SCF should give a symmetric Fock matrix, but the two triangles
-    can differ by round-off and the perturbation expression reads a single
-    element, so an asymmetric input would make ``E(2)`` depend on which triangle
-    happened to be read.  Symmetrising removes that ambiguity.
-    """
+    """The Fock matrix, symmetrised, for a closed-shell reference."""
+    spin = int(getattr(getattr(mf, "mol", None), "spin", 0) or 0)
+    if spin != 0:
+        raise ValueError(
+            "E(2) needs a closed-shell reference: an open-shell wavefunction "
+            "has separate alpha and beta spin manifolds and cannot be paired "
+            "with total-density Lewis orbitals"
+        )
     fock = np.asarray(mf.get_fock(), dtype=float)
     if fock.ndim == 3:
         raise ValueError(
@@ -95,37 +92,57 @@ def _symmetrised_fock(mf) -> np.ndarray:
     return 0.5 * (fock + fock.T)
 
 
-def _fock_adapt(fock: np.ndarray, coefficients: np.ndarray, indices: list[int]):
-    """Rotate a block of orbitals to diagonalise the Fock matrix within it.
+def _fock_adapt_same_atom_blocks(
+    mf,
+    fock: np.ndarray,
+    coefficients: np.ndarray,
+    occupancies: np.ndarray,
+    types: list[str],
+    labels: list[str],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fix arbitrary intra-atom rotations within same-atom lone-pair/Rydberg sets.
 
-    The Lewis orbitals of a molecule contain degenerate sets — water's two
-    equivalent lone pairs, and the Rydberg orbitals of a basis set, which are
-    empty and nearly free — and the analysis is invariant to a rotation within
-    such a set only if the rotation is made consistently.  It is not made
-    consistently by the orbital builder: two SCF runs that agree to 1e-14 in
-    energy and density produce Rydberg vectors differing by an arbitrary
-    rotation inside the manifold.  That rotation leaves the *span* fixed (checked
-    directly: the projector onto it agrees to 1e-14) but moves the individual
-    vectors, and E(2) sums per-pair terms whose denominators differ within the
-    set, so the total moves with it — by 0.1 to 0.25 kcal/mol on water in 6-31G,
-    which is larger than the interactions being reported.
+    Two SCF runs that agree to 1e-14 in energy and density can produce an atom's
+    Rydberg orbitals (and multiple lone pairs on one atom) rotated arbitrarily
+    within their own span.  Diagonalising the Fock matrix *globally* across all
+    donors or all acceptors would destroy localisation, mix bonds with lone
+    pairs and antibonds with Rydbergs, and scramble orbital labels and molecular
+    symmetry.
 
-    Diagonalising the Fock matrix within the block removes the ambiguity: the
-    rotation is then determined by the physics rather than by the builder's
-    internal ordering, and the denominators become Fock eigenvalues in the block.
-    Occupancies are unaffected, because a donor block is filled and an acceptor
-    block empty, so the density restricted to either is already a multiple of the
-    identity and every rotation preserves it.
-
-    Returns the rotated coefficients and the resulting Fock eigenvalues.
+    Instead, we diagonalise the Fock matrix strictly within each same-atom,
+    same-type block (e.g. all Rydbergs on O1, or all lone pairs on O1).  Every
+    rotated orbital keeps its exact atom label and type, bonds and antibonds
+    remain untouched, and the resulting E(2) is both physically localised and
+    reproducible across runs.
     """
-    if not indices:
-        return coefficients, np.zeros(0)
-    block = coefficients[:, indices]
-    submatrix = block.T @ fock @ block
-    submatrix = 0.5 * (submatrix + submatrix.T)
-    values, vectors = np.linalg.eigh(submatrix)
-    return block @ vectors, values
+    adapted = coefficients.copy()
+    adapted_occ = occupancies.copy()
+
+    groups: dict[tuple[str, str], list[int]] = {}
+    for index, (orb_type, label) in enumerate(zip(types, labels)):
+        if orb_type in _ADAPT_TYPES:
+            groups.setdefault((orb_type, label), []).append(index)
+
+    multi_groups = [idxs for idxs in groups.values() if len(idxs) > 1]
+    if not multi_groups:
+        return adapted, adapted_occ
+
+    overlap = np.asarray(mf.get_ovlp(), dtype=float)
+    dm = np.asarray(mf.make_rdm1(), dtype=float)
+    if dm.ndim == 3:
+        dm = dm[0] + dm[1]
+    sds = overlap @ dm @ overlap
+
+    for idxs in multi_groups:
+        block = adapted[:, idxs]
+        submatrix = block.T @ fock @ block
+        submatrix = 0.5 * (submatrix + submatrix.T)
+        _values, vectors = np.linalg.eigh(submatrix)
+        rotated = block @ vectors
+        adapted[:, idxs] = rotated
+        adapted_occ[idxs] = np.einsum("ij,ij->j", rotated, sds @ rotated)
+
+    return adapted, adapted_occ
 
 
 def compute(
@@ -152,10 +169,14 @@ def compute(
             "so E(2) is unavailable"
         )
 
-    coefficients = np.asarray(orbitals["coefficients"], dtype=float)
-    occupancies = np.asarray(orbitals["occupancies"], dtype=float)
+    raw_coefficients = np.asarray(orbitals["coefficients"], dtype=float)
+    raw_occupancies = np.asarray(orbitals["occupancies"], dtype=float)
     types = list(orbitals["types"])
     labels = list(orbitals["labels"])
+
+    coefficients, occupancies = _fock_adapt_same_atom_blocks(
+        mf, fock, raw_coefficients, raw_occupancies, types, labels
+    )
 
     donor_indices = [i for i, t in enumerate(types) if t in _DONOR_TYPES]
     acceptor_indices = [i for i, t in enumerate(types) if t in _ACCEPTOR_TYPES]
@@ -167,8 +188,11 @@ def compute(
             "basis set is needed for an E(2) analysis"
         )
 
-    donors, donor_energy = _fock_adapt(fock, coefficients, donor_indices)
-    acceptors, acceptor_energy = _fock_adapt(fock, coefficients, acceptor_indices)
+    diagonal = np.einsum("ij,ij->j", coefficients, fock @ coefficients)
+    donors = coefficients[:, donor_indices]
+    acceptors = coefficients[:, acceptor_indices]
+    donor_energy = diagonal[donor_indices]
+    acceptor_energy = diagonal[acceptor_indices]
 
     # The block between the two sets is the coupling.  Both sets are orthonormal
     # and they are orthogonal to each other, so this element is the interaction
@@ -188,9 +212,6 @@ def compute(
     # Every pair contributes to the total, including those too weak to list.
     total = float(energy.sum())
 
-    # The comparison is against the kcal/mol figure, so the energy is converted
-    # rather than the threshold: the threshold is the number the user set and the
-    # one the report quotes, and it should be the one that is unambiguous.
     energy_kcal = energy * HARTREE_TO_KCAL
     flat_order = np.argsort(np.abs(energy_kcal).ravel())[::-1]
     interactions = []
@@ -221,7 +242,6 @@ def compute(
             }
         )
 
-    diagonal = np.einsum("ij,ij->j", coefficients, fock @ coefficients)
     return {
         "ok": True,
         "kind": orbitals["kind"],

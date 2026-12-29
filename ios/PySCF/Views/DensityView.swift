@@ -137,8 +137,16 @@ struct DensityScreen: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                if model.result != nil {
-                    cloudPanel
+                if let result = model.result {
+                    if result.periodic {
+                        Panel(title: L("density.title"), systemImage: "circle.hexagongrid") {
+                            Text(L("density.periodicUnsupported"))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        cloudPanel
+                    }
                 } else {
                     Panel(title: L("density.title"), systemImage: "circle.hexagongrid") {
                         Text(L("density.empty"))
@@ -155,7 +163,8 @@ struct DensityScreen: View {
             // The cloud is fetched when the screen appears rather than with the
             // run: it is a second round trip, and a run that never opens this
             // screen should not pay for the mesh.
-            if model.densitySurface == nil, !model.isLoadingDensity {
+            if let result = model.result, !result.periodic,
+               model.densitySurface == nil, !model.isLoadingDensity {
                 await model.loadDensitySurface()
             }
         }

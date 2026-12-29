@@ -125,10 +125,11 @@ struct PySCFEngine {
     /// - Parameters:
     ///   - include: Extra payloads to request, e.g. ``["grid", "mo"]``.
     ///   - lattice: Three lattice vectors as row vectors, in ``latticeUnit``.
-    ///     Supplying one makes the run periodic; the atoms are then fractional
-    ///     coordinates inside the cell.  `nil` runs a molecule.
-    ///   - dimension: How many of the three axes repeat: 3 for a bulk crystal,
-    ///     2 for a slab, 1 for a wire.  Left unset, the engine infers it.
+    ///     Supplying one makes the run periodic; atoms stay in Cartesian
+    ///     ångström coordinates inside the cell.  `nil` runs a molecule.
+    ///   - dimension: How many of the three axes repeat: 3 for a bulk crystal
+    ///     or 2 for a slab (with a non-zero vacuum vector along c).  Left unset,
+    ///     the engine defaults to 3.
     ///   - kmesh: Monkhorst-Pack sampling per periodic axis, e.g. ``[2, 2, 2]``.
     func scf(
         atoms: String,
@@ -347,7 +348,11 @@ struct PySCFEngine {
         gridLevel: Int? = nil,
         relaxGridLevel: Int? = nil,
         densityFit: Bool? = nil,
-        include: [String] = []
+        include: [String] = [],
+        lattice: [[Double]]? = nil,
+        latticeUnit: String = "Angstrom",
+        dimension: Int? = nil,
+        kmesh: [Int]? = nil
     ) async throws -> OptimisationResult {
         var payload: [String: Any] = [
             "atoms": atoms,
@@ -367,6 +372,12 @@ struct PySCFEngine {
         // turns density fitting on only once the molecule is large enough to
         // pay for the auxiliary basis, and small molecules run faster without.
         if let fit = densityFit { payload["densityFit"] = fit }
+        if let latticeVectors = lattice {
+            payload["lattice"] = latticeVectors
+            payload["latticeUnit"] = latticeUnit
+            if let dim = dimension { payload["dimension"] = dim }
+            if let mesh = kmesh { payload["kmesh"] = mesh }
+        }
         return try await run {
             OptimisationResult(try call("optimise", payload))
         }

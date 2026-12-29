@@ -245,7 +245,11 @@ struct OrbitalsScreen: View {
     @ViewBuilder
     private func orbitalViewerPanel(_ result: ScfResult) -> some View {
         Panel(title: L("orbitals.viewer"), systemImage: "cube.transparent") {
-            if result.orbitalEnergies.isEmpty {
+            if result.periodic {
+                Text(L("orbitals.viewer.periodicUnsupported"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if result.orbitalEnergies.isEmpty {
                 Text(L("orbitals.viewer.unavailable"))
                     .font(.callout)
                     .foregroundStyle(.secondary)

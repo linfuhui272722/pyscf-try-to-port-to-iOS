@@ -22,6 +22,7 @@ struct BuilderView: View {
                 previewPanel
                 presetPanel
                 geometryPanel
+                periodicPanel
                 settingsPanel
                 actionPanel
             }
@@ -141,6 +142,90 @@ struct BuilderView: View {
         }
     }
 
+    private var periodicPanel: some View {
+        Panel(title: L("builder.periodic"), systemImage: "cube") {
+            Toggle(L("builder.periodic.enable"), isOn: $model.isPeriodic)
+            Text(L("builder.periodic.blurb"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            if model.isPeriodic {
+                periodicControls
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var periodicControls: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(PeriodicPreset.all) { preset in
+                    Button {
+                        model.applyPeriodicPreset(preset)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Text(preset.formula).font(.subheadline.bold())
+                            Text(L(preset.titleKey)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            model.atomSpec == preset.atoms && model.latticeSpec == preset.lattice
+                                ? Color.accentColor.opacity(0.2)
+                                : Color(.tertiarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+
+        Picker(L("builder.periodic.dimension"), selection: $model.periodicDimension) {
+            Text(L("builder.periodic.dim3")).tag(3)
+            Text(L("builder.periodic.dim2")).tag(2)
+        }
+        .pickerStyle(.segmented)
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L("builder.periodic.lattice"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextEditor(text: $model.latticeSpec)
+                .font(.system(.footnote, design: .monospaced))
+                .frame(minHeight: 72)
+                .padding(6)
+                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                .disableAutocorrection(true)
+            Text(L("builder.periodic.latticeHint"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+
+        if let problem = model.latticeProblem {
+            Label(problem, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+
+        Group {
+            Text(L("builder.periodic.kmesh"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Stepper(LF("builder.periodic.ka", model.kmeshA), value: $model.kmeshA, in: 1...6)
+            Stepper(LF("builder.periodic.kb", model.kmeshB), value: $model.kmeshB, in: 1...6)
+            if model.periodicDimension == 3 {
+                Stepper(LF("builder.periodic.kc", model.kmeshC), value: $model.kmeshC, in: 1...6)
+            }
+        }
+
+        if !model.calculation.supportsPeriodic {
+            Label(L("builder.periodic.methodUnsupported"), systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+    }
+
     /// Charge and spin, plus the reason they cannot be used together.
     ///
     /// Grouped into one view rather than left inline: the panel's ViewBuilder is
@@ -175,9 +260,17 @@ struct BuilderView: View {
                 }
             }
 
-            Picker(L("builder.basis"), selection: $model.basis) {
-                ForEach(model.capabilities?.basisSets ?? [model.basis], id: \.self) { name in
-                    Text(name).tag(name)
+            if model.isPeriodic {
+                Picker(L("builder.basis"), selection: $model.periodicBasis) {
+                    ForEach(model.activeBasisSets, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+            } else {
+                Picker(L("builder.basis"), selection: $model.basis) {
+                    ForEach(model.activeBasisSets, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
                 }
             }
 
@@ -205,7 +298,7 @@ struct BuilderView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
 
-            if model.calculation == .scf || model.calculation == .dft {
+            if !model.isPeriodic && (model.calculation == .scf || model.calculation == .dft) {
                 Toggle(L("builder.densityCube"), isOn: $model.wantGrid)
                 Toggle(L("builder.localization"), isOn: $model.wantLocalization)
             }
@@ -258,9 +351,13 @@ struct BuilderView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(model.isBusy || model.chargeSpinProblem != nil)
+            .disabled(
+                model.isBusy
+                    || model.chargeSpinProblem != nil
+                    || (model.isPeriodic && (model.latticeProblem != nil || !model.calculation.supportsPeriodic))
+            )
 
-            if model.calculation == .scf {
+            if model.calculation == .scf && !model.isPeriodic {
                 Divider()
                 Text(L("builder.bondScan")).font(.caption).foregroundStyle(.secondary)
                 HStack {

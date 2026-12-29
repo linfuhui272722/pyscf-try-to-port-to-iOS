@@ -265,13 +265,13 @@ def test_molecule_in_a_large_box_approaches_the_molecular_energy():
     molecular = engine.dispatch("scf", {"atoms": H2, "basis": "sto-3g", "method": "RHF"})
     boxed = engine.dispatch(
         "scf",
-        {"atoms": H2, "lattice": _box(6.0), "dimension": 3, "method": "RHF",
+        {"atoms": H2, "lattice": _box(8.0), "dimension": 3, "method": "RHF",
          "basis": "sto-3g"},
     )
     assert boxed["periodic"] is True
     difference = abs(molecular["energy"] - boxed["energy"])
     assert difference < 5e-3, (
-        f"a molecule in a 6 Å box should reproduce the molecular energy; "
+        f"a molecule in an 8 Å box should reproduce the molecular energy; "
         f"got {boxed['energy']:.6f} against {molecular['energy']:.6f}"
     )
 
@@ -331,3 +331,51 @@ def test_molecular_geometry_optimisation_still_reports_an_analytic_gradient():
     assert result["periodic"] is False
     assert result["gradientMethod"] == "analytic"
     assert "cell" not in result
+
+
+def test_periodic_optimise_preserves_nkpts_and_refines_final_grid():
+    """Periodic optimisation must keep nKpts in cell metadata and refine on the production grid."""
+    result = engine.run_geometry_optimisation(
+        {
+            "atoms": "H 0 0 0; H 0 0 0.85",
+            "method": "RKS",
+            "basis": "gth-szv",
+            "xc": "pbe",
+            "lattice": _box(4.0),
+            "dimension": 3,
+            "kmesh": [1, 1, 1],
+            "maxSteps": 1,
+            "gridLevel": 1,
+            "relaxGridLevel": 0,
+        }
+    )
+    assert result["periodic"] is True
+    assert result["cell"]["nKpts"] == 1
+    assert result["cell"]["latticeFixed"] is True
+    assert result["gradientMethod"] == "numerical (central difference)"
+    assert result["gridLevel"] == 1
+    assert result["relaxGridLevel"] == 0
+    # Final reported energy must match a fresh single point on the production grid
+    # at the optimised coordinates, proving refinement did not stay on relaxGridLevel
+    # and was not overwritten by a displaced finite-difference step.
+    sp = engine.run_scf(
+        {
+            "atoms": result["optimisedAtoms"],
+            "method": "RKS",
+            "basis": "gth-szv",
+            "xc": "pbe",
+            "lattice": _box(4.0),
+            "dimension": 3,
+            "kmesh": [1, 1, 1],
+        }
+    )
+    assert abs(result["energy"] - sp["energy"]) < 1e-4, (result["energy"], sp["energy"])
+
+
+def test_build_cell_does_not_double_convert_lattice_units():
+    """_build_cell must build the exact requested lattice in Bohr, not scale by 1.8897x twice."""
+    atoms = engine._coerce_atoms(H2)
+    cell = engine._build_cell(atoms, "sto-3g", 0, 0, {"lattice": _box(4.0), "dimension": 3})
+    expected_bohr = 4.0 * periodic.ANGSTROM_TO_BOHR
+    actual_bohr = float(np.linalg.norm(cell.lattice_vectors()[0]))
+    assert abs(actual_bohr - expected_bohr) < 1e-6, (actual_bohr, expected_bohr)

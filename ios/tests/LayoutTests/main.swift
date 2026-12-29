@@ -329,6 +329,8 @@ do {
     // irradiance over directions on the sphere, so that is what is measured.
     let lamps = MoleculeLayout.lamps
     expect(lamps.count >= 8, "there are several lamps (\(lamps.count))")
+    expect(lamps.count <= MoleculeLayout.maxHardwareLights,
+           "lamp count stays within SceneKit's 8-light hardware cap (\(lamps.count))")
 
     let spread = MoleculeLayout.irradianceSpread()
     // The six-axis ring scored 1.71 here and looked directional on the device.

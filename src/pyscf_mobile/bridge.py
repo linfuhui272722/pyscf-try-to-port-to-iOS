@@ -82,10 +82,12 @@ def capabilities() -> dict:
             "er",
             "optimise",
             "orbital_surface",
+            "density_surface",
             "openmp",
             "threads",
         ],
         "basisSets": list(engine.BASIS_SETS),
+        "periodicBasisSets": list(engine.PERIODIC_BASIS_SETS),
         "functionals": list(engine.FUNCTIONALS),
         "methodsAvailable": list(engine.METHODS),
     }

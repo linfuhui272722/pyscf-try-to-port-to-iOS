@@ -21,6 +21,9 @@ enum CalculationKind: String, CaseIterable, Identifiable {
     /// functional picker that DFT uses.
     var usesFunctional: Bool { self == .dft || self == .optimise }
 
+    /// Periodic boundary conditions are supported for SCF, DFT, and fixed-cell OPT.
+    var supportsPeriodic: Bool { self == .scf || self == .dft || self == .optimise }
+
     var blurb: String {
         switch self {
         case .scf: return L("calc.scf.blurb")
@@ -126,6 +129,47 @@ enum DensityFitChoice: String, CaseIterable, Identifiable {
     }
 }
 
+/// Built-in periodic cell presets with Cartesian coordinates in Ångström.
+struct PeriodicPreset: Identifiable, Hashable {
+    let id: String
+    let titleKey: String
+    let formula: String
+    let atoms: String
+    let lattice: String
+    let dimension: Int
+    let kmesh: [Int]
+
+    static let all: [PeriodicPreset] = [
+        PeriodicPreset(
+            id: "h2_box",
+            titleKey: "builder.periodic.preset.h2",
+            formula: "H₂ (3D)",
+            atoms: "H 0 0 0; H 0 0 0.74",
+            lattice: "4.0 0 0\n0 4.0 0\n0 0 4.0",
+            dimension: 3,
+            kmesh: [1, 1, 1]
+        ),
+        PeriodicPreset(
+            id: "si_diamond",
+            titleKey: "builder.periodic.preset.si",
+            formula: "Si₂ (3D)",
+            atoms: "Si 0 0 0; Si 1.3575 1.3575 1.3575",
+            lattice: "0 2.715 2.715\n2.715 0 2.715\n2.715 2.715 0",
+            dimension: 3,
+            kmesh: [1, 1, 1]
+        ),
+        PeriodicPreset(
+            id: "graphene_slab",
+            titleKey: "builder.periodic.preset.graphene",
+            formula: "C₂ (2D)",
+            atoms: "C 0 0 0; C 1.2339 0.7124 0",
+            lattice: "2.4678 0 0\n-1.2339 2.1372 0\n0 0 10.0",
+            dimension: 2,
+            kmesh: [1, 1, 1]
+        ),
+    ]
+}
+
 /// Navigation destinations for the iPad/iPhone split view.
 enum Screen: String, CaseIterable, Identifiable {
     case builder = "Builder"
@@ -164,9 +208,84 @@ final class AppModel: ObservableObject {
     @Published var atomSpec: String = "O 0 0 0; H 0 0 0.9584; H 0 0.9267 -0.2421"
     @Published var calculation: CalculationKind = .scf
     @Published var basis: String = "sto-3g"
+    @Published var periodicBasis: String = "gth-szv"
     @Published var functional: String = "b3lyp"
     @Published var charge: Int = 0
     @Published var spin: Int = 0
+
+    // MARK: - Periodic boundary conditions
+
+    @Published var isPeriodic: Bool = false
+    /// 3 for a bulk crystal, 2 for a slab with a vacuum vector along c.
+    @Published var periodicDimension: Int = 3
+    /// Three lattice vectors (one row per vector), in Ångström.
+    @Published var latticeSpec: String = "4.0 0 0\n0 4.0 0\n0 0 4.0"
+    @Published var kmeshA: Int = 1
+    @Published var kmeshB: Int = 1
+    @Published var kmeshC: Int = 1
+
+    /// Basis sets available for the active mode (molecular vs periodic GTH).
+    var activeBasisSets: [String] {
+        if isPeriodic {
+            let periodic = capabilities?.periodicBasisSets ?? []
+            return periodic.isEmpty ? ["gth-szv", "gth-dzvp", "gth-tzvp"] : periodic
+        }
+        let molecular = capabilities?.basisSets ?? []
+        return molecular.isEmpty ? [basis] : molecular
+    }
+
+    /// The basis set sent to the engine for the current mode.
+    var activeBasis: String {
+        isPeriodic ? periodicBasis : basis
+    }
+
+    /// Monkhorst-Pack mesh for the active periodic dimension (k_c = 1 for 2D slabs).
+    var activeKmesh: [Int] {
+        periodicDimension == 2 ? [kmeshA, kmeshB, 1] : [kmeshA, kmeshB, kmeshC]
+    }
+
+    /// Parses ``latticeSpec`` into three 3-vectors, or nil if malformed.
+    var parsedLattice: [[Double]]? {
+        let rows = latticeSpec
+            .components(separatedBy: CharacterSet(charactersIn: "\n;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard rows.count == 3 else { return nil }
+        var vectors: [[Double]] = []
+        vectors.reserveCapacity(3)
+        for row in rows {
+            let tokens = row
+                .replacingOccurrences(of: ",", with: " ")
+                .split(whereSeparator: { $0.isWhitespace })
+            guard tokens.count == 3 else { return nil }
+            let numbers = tokens.compactMap { Double($0) }
+            guard numbers.count == 3, numbers.allSatisfy({ $0.isFinite }) else { return nil }
+            vectors.append(numbers)
+        }
+        return vectors
+    }
+
+    /// Explains why the current lattice vectors cannot be sent to PySCF, or nil when valid.
+    var latticeProblem: String? {
+        guard isPeriodic else { return nil }
+        guard let vectors = parsedLattice else {
+            return L("builder.periodic.error.format")
+        }
+        for v in vectors {
+            let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).squareRoot()
+            if norm < 1e-6 {
+                return L("builder.periodic.error.zeroVector")
+            }
+        }
+        let a = vectors[0], b = vectors[1], c = vectors[2]
+        let det = a[0] * (b[1] * c[2] - b[2] * c[1])
+                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+        if abs(det) < 1e-6 {
+            return L("builder.periodic.error.singular")
+        }
+        return nil
+    }
     @Published var wantGrid: Bool = true
     /// Requests the intrinsic localisation (Pipek-Mezey by default).
     @Published var wantLocalization: Bool = false
@@ -306,6 +425,8 @@ final class AppModel: ObservableObject {
 
     /// Which Lewis orbital set the E(2) analysis is built on.
     @Published var perturbationKind: String = "clpo"
+    /// Identifies the newest E(2) request so rapid CLPO/LPO switches cannot race.
+    private var perturbationRequestToken = 0
 
     @Published var isBusy = false
     @Published var busyLabel = ""
@@ -542,6 +663,10 @@ final class AppModel: ObservableObject {
             if !caps.basisSets.isEmpty {
                 basis = caps.basisSets.contains("sto-3g") ? "sto-3g" : caps.basisSets[0]
             }
+            if !caps.periodicBasisSets.isEmpty {
+                periodicBasis = caps.periodicBasisSets.contains("gth-szv")
+                    ? "gth-szv" : caps.periodicBasisSets[0]
+            }
             if !caps.functionals.isEmpty {
                 functional = caps.functionals.contains("b3lyp") ? "b3lyp" : caps.functionals[0]
             }
@@ -648,11 +773,42 @@ final class AppModel: ObservableObject {
     }
 
     func apply(_ preset: MoleculePreset) {
+        isPeriodic = false
         atomSpec = preset.atoms
+        clearComputedResults()
+        Task { await refreshGeometry() }
+    }
+
+    func applyPeriodicPreset(_ preset: PeriodicPreset) {
+        isPeriodic = true
+        atomSpec = preset.atoms
+        latticeSpec = preset.lattice
+        periodicDimension = preset.dimension
+        kmeshA = preset.kmesh.count > 0 ? preset.kmesh[0] : 1
+        kmeshB = preset.kmesh.count > 1 ? preset.kmesh[1] : 1
+        kmeshC = preset.kmesh.count > 2 ? preset.kmesh[2] : 1
+        if !calculation.supportsPeriodic {
+            calculation = .dft
+        }
+        clearComputedResults()
+        Task { await refreshGeometry() }
+    }
+
+    private func clearComputedResults() {
         result = nil
         scan = nil
         optimisation = nil
-        Task { await refreshGeometry() }
+        perturbationRequestToken += 1
+        perturbation = nil
+        orbitalRequestToken += 1
+        viewedOrbital = nil
+        orbitalSurface = nil
+        pendingOrbital = nil
+        pendingOrbitalSource = nil
+        lastRecordedOrbitalView = nil
+        densityRequestToken += 1
+        densitySurface = nil
+        lastRecordedDensityView = nil
     }
 
     func refreshGeometry() async {
@@ -721,22 +877,32 @@ final class AppModel: ObservableObject {
         defer { isBusy = false }
 
         var include: [String] = []
-        if wantGrid { include.append("grid") }
-        if wantLocalization { include.append("localization") }
+        if !isPeriodic {
+            if wantGrid { include.append("grid") }
+            if wantLocalization { include.append("localization") }
+        }
         include.append("mo")
 
         let spec = atomSpec
+        let runBasis = activeBasis
+        let lattice = isPeriodic ? parsedLattice : nil
+        let dim = isPeriodic ? periodicDimension : nil
+        let mesh = isPeriodic ? activeKmesh : nil
         do {
             let output: ScfResult
             switch calculation {
             case .scf:
                 output = try await engine.scf(
                     atoms: spec, method: spin > 0 ? "ROHF" : "RHF",
-                    basis: basis, charge: charge, spin: spin, include: include)
+                    basis: runBasis, charge: charge, spin: spin, include: include,
+                    lattice: lattice, latticeUnit: "Angstrom",
+                    dimension: dim, kmesh: mesh)
             case .dft:
                 output = try await engine.dft(
-                    atoms: spec, functional: functional, basis: basis,
-                    charge: charge, spin: spin, include: include)
+                    atoms: spec, functional: functional, basis: runBasis,
+                    charge: charge, spin: spin, include: include,
+                    lattice: lattice, latticeUnit: "Angstrom",
+                    dimension: dim, kmesh: mesh)
             case .optimise:
                 // Geometry relaxation returns its own payload (coordinates,
                 // trajectory) and its panel shows no orbital data, so it is
@@ -758,22 +924,26 @@ final class AppModel: ObservableObject {
             optimisation = nil
             // The E(2) analysis belongs to the previous wavefunction, so a new
             // run clears it rather than leaving stale numbers on screen.
+            perturbationRequestToken += 1
             perturbation = nil
             // A new run invalidates the orbital the viewer was drawing: the
             // cube belongs to the old wavefunction.
+            orbitalRequestToken += 1
             viewedOrbital = nil
             orbitalSurface = nil
             pendingOrbital = nil
             pendingOrbitalSource = nil
+            lastRecordedOrbitalView = nil
             // The density cloud belongs to the old wavefunction too, and the
             // screen refetches it when reopened.
             densityRequestToken += 1
             densitySurface = nil
+            lastRecordedDensityView = nil
             logText = output.log
             screen = .results
             recordHistory(kind: historyKind(for: calculation),
                           method: output.method,
-                          basis: basis,
+                          basis: runBasis,
                           functional: calculation.usesFunctional ? functional : nil,
                           atoms: spec,
                           charge: charge,
@@ -819,10 +989,16 @@ final class AppModel: ObservableObject {
         }
 
         perturbationKind = chosen
+        perturbationRequestToken += 1
+        let token = perturbationRequestToken
         isLoadingPerturbation = true
-        defer { isLoadingPerturbation = false }
+        defer {
+            if token == perturbationRequestToken {
+                isLoadingPerturbation = false
+            }
+        }
         do {
-            perturbation = try await engine.perturbation(
+            let output = try await engine.perturbation(
                 atoms: atomSpec,
                 // The result's `method` is `METHOD/BASIS`; E(2) re-runs the mean
                 // field, so it needs the method alone or the engine rejects it.
@@ -832,10 +1008,13 @@ final class AppModel: ObservableObject {
                 charge: charge,
                 spin: spin,
                 kind: chosen)
+            guard token == perturbationRequestToken else { return }
+            perturbation = output
             log("E(2) over \(chosen.uppercased()): "
-                + "\(perturbation?.interactionCount ?? 0) interactions, total "
-                + String(format: "%.4f", perturbation?.totalStabilizationKcal ?? 0) + " kcal/mol")
+                + "\(output.interactionCount) interactions, total "
+                + String(format: "%.4f", output.totalStabilizationKcal) + " kcal/mol")
         } catch {
+            guard token == perturbationRequestToken else { return }
             perturbation = nil
             report(error)
         }
@@ -852,7 +1031,7 @@ final class AppModel: ObservableObject {
     /// is re-run on the engine side for a localised pick, which is why switching
     /// source reloads rather than reusing the MO it was derived from.
     func loadOrbital(_ index: Int, source: String? = nil) async {
-        guard result != nil else { return }
+        guard let current = result, !current.periodic else { return }
         // The viewer draws the orbital on the molecule, so the geometry has to
         // be present even if the builder never refreshed it.
         if geometry == nil { await refreshGeometry() }
@@ -958,7 +1137,7 @@ final class AppModel: ObservableObject {
     /// second round trip, and the mesh is only wanted when the Density screen is
     /// opened.  A run that never visits that screen never pays for it.
     func loadDensitySurface() async {
-        guard result != nil else { return }
+        guard let current = result, !current.periodic else { return }
         if geometry == nil { await refreshGeometry() }
 
         // Same request-token discipline as the orbital viewer: a slow earlier
@@ -1061,26 +1240,34 @@ final class AppModel: ObservableObject {
     /// Relaxes the geometry and, on success, leaves the optimised structure in
     /// the builder so the user can copy it out or run a single point on it.
     func runOptimisation(include: [String] = []) async {
+        let runBasis = activeBasis
+        let lattice = isPeriodic ? parsedLattice : nil
+        let dim = isPeriodic ? periodicDimension : nil
+        let mesh = isPeriodic ? activeKmesh : nil
         isBusy = true
-        busyLabel = LF("busy.optimising", basis)
+        busyLabel = LF("busy.optimising", runBasis)
         errorMessage = nil
         defer { isBusy = false }
         do {
             let output = try await engine.optimise(
-                atoms: atomSpec, method: spin > 0 ? "UKS" : "RKS", basis: basis, xc: functional,
+                atoms: atomSpec, method: spin > 0 ? "UKS" : "RKS", basis: runBasis, xc: functional,
                 charge: charge, spin: spin, maxSteps: maxOptimisationSteps,
                 gridLevel: relaxationAccuracy.gridLevel,
                 relaxGridLevel: relaxationAccuracy.forcesProductionGrid
                     ? relaxationAccuracy.gridLevel : relaxationAccuracy.relaxGridLevel,
                 densityFit: densityFit.requested,
-                include: include)
+                include: include,
+                lattice: lattice,
+                latticeUnit: "Angstrom",
+                dimension: dim,
+                kmesh: mesh)
             optimisation = output
             scan = nil
             logText = output.log
             screen = .results
             recordHistory(kind: .optimise,
                           method: output.method,
-                          basis: basis,
+                          basis: runBasis,
                           functional: output.functional ?? functional,
                           atoms: atomSpec,
                           charge: charge,
@@ -1109,8 +1296,7 @@ final class AppModel: ObservableObject {
     func adoptOptimisedGeometry() {
         guard let output = optimisation else { return }
         atomSpec = output.optimisedAtoms
-        result = nil
-        scan = nil
+        clearComputedResults()
         Task { await refreshGeometry() }
         log("loaded the optimised geometry into the builder")
     }

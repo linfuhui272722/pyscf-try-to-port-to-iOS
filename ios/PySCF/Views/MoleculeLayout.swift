@@ -56,7 +56,7 @@ struct MoleculeLayout {
     static let maximumDensityOpacity = 1.0
     static let defaultDensityOpacity = 0.28
 
-    /// One lamp of the light rig, in camera-relative coordinates.
+    /// One lamp of the light rig, as an inward-shining unit direction in world space.
     struct Lamp: Equatable {
         let x: Double
         let y: Double
@@ -64,41 +64,32 @@ struct MoleculeLayout {
         let intensity: Double
     }
 
+    /// Maximum active lights SceneKit's Metal renderer evaluates per pass.
+    static let maxHardwareLights = 8
+
     /// The light rig, kept here rather than inline in the renderer so the host
     /// tests can check its shape.
     ///
-    /// Twelve lamps on the vertices of a regular icosahedron.  The first two
-    /// attempts were both directional, and measuring is what showed it:
-    ///
-    /// * key/fill/rim at 700/320/260, all three on the camera side — the far
-    ///   side of the cloud fell into shadow and the dark end of the ramp came
-    ///   out black, so part of the colour range was unreadable;
-    /// * six lamps on ±x, ±y and ±z — symmetric through the origin, and its
-    ///   direction sum is exactly zero, so it *looked* omnidirectional, but a
-    ///   lamp on each axis leaves the diagonals lit by three lamps against the
-    ///   axis's one.  Measured irradiance runs 1.00 on an axis to 1.73 at a
-    ///   corner, so the corners of the cloud were 73% brighter than its faces
-    ///   and the shading still read as coming from particular directions.
-    ///
-    /// The icosahedron's vertices are the most even spread of twelve directions
-    /// on a sphere.  Measured the same way, irradiance runs 2.76 to 3.24 — a
-    /// ratio of **1.17** against the six-lamp ring's **1.71**, and the residual
-    /// is spread over many directions rather than concentrated on the axes.
-    /// ``MoleculeLayout/irradianceSpread`` recomputes that ratio so a test can
-    /// hold the rig to it.
+    /// Eight directional lamps on the vertices of a square antiprism (z = ±0.55,
+    /// top ring offset 22.5°, bottom ring offset 67.5°, normalised to the unit
+    /// sphere).  Eight is SceneKit Metal's per-pass light limit: an earlier
+    /// twelve-lamp icosahedron silently had four lights dropped by the GPU, and
+    /// parenting omni lights to the camera clustered them on the camera side of
+    /// the molecule.  With eight world-space directional lamps, every lamp is
+    /// evaluated, none sits on a coordinate axis, and ``irradianceSpread`` is
+    /// **1.23** (well below the 1.35 ceiling and the six-axis ring's 1.71).
     ///
     /// Equal intensity, deliberately: a dominant lamp would reintroduce exactly
     /// the directionality the rig exists to remove.
     static let lamps: [Lamp] = {
-        // Vertices of a regular icosahedron, normalised to the unit sphere.
-        let phi = (1.0 + 5.0.squareRoot()) / 2.0
+        let z = 0.55
+        let r = (1.0 - z * z).squareRoot()
         var points: [(Double, Double, Double)] = []
-        for a in [1.0, -1.0] {
-            for b in [phi, -phi] {
-                points.append((0, a, b))
-                points.append((a, b, 0))
-                points.append((b, 0, a))
-            }
+        for k in 0..<4 {
+            let topAngle = (22.5 + 90.0 * Double(k)) * .pi / 180.0
+            points.append((r * cos(topAngle), r * sin(topAngle), z))
+            let bottomAngle = (67.5 + 90.0 * Double(k)) * .pi / 180.0
+            points.append((r * cos(bottomAngle), r * sin(bottomAngle), -z))
         }
         return points.map { point in
             let length = (point.0 * point.0 + point.1 * point.1
@@ -107,12 +98,9 @@ struct MoleculeLayout {
                 x: point.0 / length,
                 y: point.1 / length,
                 z: point.2 / length,
-                intensity: 95)
+                intensity: 140)
         }
     }()
-
-    /// Distance of each lamp from the camera node.
-    static let lampDistance = 3.0
 
     /// How evenly the rig lights a surface, as the ratio of the brightest to
     /// the dimmest direction.

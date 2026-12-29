@@ -83,6 +83,13 @@ BASIS_SETS = (
     "def2-tzvp",
 )
 
+# Gaussian basis sets paired with GTH pseudopotentials for periodic cells.
+PERIODIC_BASIS_SETS = (
+    "gth-szv",
+    "gth-dzvp",
+    "gth-tzvp",
+)
+
 # Number of basis functions below which a density-fitted mean field is *slower*
 # than an exact one, measured on the alkanes in 6-31G: the auxiliary basis
 # build and its three-centre integrals are a fixed cost that an exact
@@ -426,7 +433,17 @@ def _build_cell(atoms: list[dict], basis: str, charge: int, spin: int, params: d
     dimension = periodic.cell_dimensions(params)
     pseudo = periodic.pseudopotential_for(atoms, params.get("pseudo"))
 
-    atom_block = [(a["element"], tuple(float(v) for v in a["xyz"])) for a in atoms]
+    unit = str(params.get("unit", "Angstrom"))
+    # ``periodic.lattice_from_params`` always returns lattice vectors in Bohr,
+    # while PySCF applies ``cell.unit`` to BOTH ``cell.atom`` and ``cell.a``.
+    # Setting ``cell.unit = "Angstrom"`` on a Bohr lattice silently scaled the
+    # lattice by 1.8897x a second time. Convert atom coordinates to Bohr here
+    # and always build the Cell in Bohr so atoms and lattice share one unit.
+    coord_scale = 1.0 if unit.strip().lower().startswith("b") else periodic.ANGSTROM_TO_BOHR
+    atom_block = [
+        (a["element"], tuple(float(v) * coord_scale for v in a["xyz"]))
+        for a in atoms
+    ]
     _check_electrons(atoms, charge, spin)
     cell = pbc_gto.Cell()
     cell.atom = atom_block
@@ -437,7 +454,7 @@ def _build_cell(atoms: list[dict], basis: str, charge: int, spin: int, params: d
     cell.dimension = int(dimension)
     cell.charge = int(charge)
     cell.spin = int(spin)
-    cell.unit = str(params.get("unit", "Angstrom"))
+    cell.unit = "Bohr"
     cell.verbose = 0
     cell.output = None
     # The number of images summed over decides the accuracy of every lattice
@@ -1347,14 +1364,26 @@ def run_geometry_optimisation(params: dict) -> dict:
         if params.get(key) is not None:
             base[key] = params[key]
     if periodic_run:
+        # Preserve the original lattice unit before inner SCF steps switch
+        # ``step_params["unit"] = "Bohr"`` for the Bohr coordinates; otherwise
+        # ``periodic.lattice_from_params`` falls back to ``unit="Bohr"`` and
+        # misinterprets an Angstrom lattice as Bohr.
+        if base.get("latticeUnit") is None:
+            base["latticeUnit"] = params.get("unit", "Angstrom")
         logger.write(
             f"optimise: periodic cell, dimension={periodic.cell_dimensions(params)}, "
             f"kmesh={periodic.kmesh_from_params(params)}; gradients will be numerical",
             tag="optimise",
         )
 
-    def periodic_energy(flat):
-        """Energy only, for the finite-difference gradient."""
+    def periodic_energy(flat, grid_level=relax_level):
+        """Energy only, for the finite-difference gradient.
+
+        Deliberately does not overwrite ``state["mf"]``: displaced geometries
+        are only for central differences, and clobbering ``state["mf"]`` would
+        leave the final electronic-structure payload describing a displaced
+        structure instead of the converged equilibrium geometry.
+        """
         coords = np.asarray(flat, dtype=float).reshape(-1, 3)
         step_atoms = [
             {"element": a["element"], "z": a["z"], "xyz": [float(v) for v in row]}
@@ -1363,11 +1392,10 @@ def run_geometry_optimisation(params: dict) -> dict:
         step_params = dict(base)
         step_params["atoms"] = step_atoms
         step_params["unit"] = "Bohr"
-        if relax_level is not None:
-            step_params["gridLevel"] = relax_level
-        mf, _built, _basis, _method, _log = _run_mean_field(step_params)
-        state["mf"] = mf
-        return float(mf.e_tot)
+        if grid_level is not None:
+            step_params["gridLevel"] = grid_level
+        mf_disp, _built, _basis, _method, _log = _run_mean_field(step_params)
+        return float(mf_disp.e_tot)
 
     def energy_and_grad(flat):
         # PySCF takes and returns Bohr; the UI works in Angstrom.
@@ -1471,8 +1499,9 @@ def run_geometry_optimisation(params: dict) -> dict:
             # relaxation: the reported gradient has to be the one the relaxation
             # actually converged against.
             refine_base = np.asarray(mf.mol.atom_coords(), dtype=float).reshape(-1)
+            refine_grid = refine_params.get("gridLevel")
             gradient = geomopt._numerical_gradient(
-                lambda values: periodic_energy(values), refine_base)
+                lambda values: periodic_energy(values, grid_level=refine_grid), refine_base)
         else:
             gradient = np.asarray(_gradient_method(mf).kernel(), dtype=float).reshape(-1)
         state["mf"] = mf
@@ -1547,8 +1576,14 @@ def run_geometry_optimisation(params: dict) -> dict:
         cell["dimensionStated"] = periodic.dimension_was_stated(params)
     if mf is not None:
         result.update(_electronic_structure(mf, angstrom_atoms, include,
-                                            _requested_localization(params)))
+                                            _requested_localization(params), params))
     if periodic_run:
+        existing_cell = result.get("cell") or {}
+        if "nKpts" in existing_cell:
+            cell["nKpts"] = existing_cell["nKpts"]
+        else:
+            kpts = getattr(mf, "kpts", None) if mf is not None else None
+            cell["nKpts"] = int(np.asarray(kpts).shape[0]) if kpts is not None else 1
         result["cell"] = cell
     return result
 
@@ -2235,6 +2270,7 @@ def dispatch(method: str, params: dict) -> dict:
             "ok": True,
             "presets": presets(),
             "basisSets": list(BASIS_SETS),
+            "periodicBasisSets": list(PERIODIC_BASIS_SETS),
             "functionals": list(FUNCTIONALS),
             "methods": list(METHODS),
         }

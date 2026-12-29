@@ -144,16 +144,18 @@ struct MoleculeView: UIViewRepresentable {
         private func installLights(in scene: SCNScene) {
             for lamp in MoleculeLayout.lamps {
                 let light = SCNLight()
-                light.type = .omni
+                light.type = .directional
                 light.intensity = CGFloat(lamp.intensity)
 
                 let node = SCNNode()
                 node.light = light
-                node.position = SCNVector3(
-                    Float(lamp.x * MoleculeLayout.lampDistance),
-                    Float(lamp.y * MoleculeLayout.lampDistance),
-                    Float(lamp.z * MoleculeLayout.lampDistance))
-                cameraNode.addChildNode(node)
+                // A SceneKit directional light shines along its local -Z axis.
+                // Orient each lamp so light arrives from (lamp.x, lamp.y, lamp.z)
+                // inward toward the molecule at the origin, independent of
+                // camera distance or molecule size.
+                let inward = SCNVector3(Float(-lamp.x), Float(-lamp.y), Float(-lamp.z)).normalized
+                node.orientation = Self.orientation(from: SCNVector3(0, 0, -1), to: inward)
+                scene.rootNode.addChildNode(node)
             }
 
             // Light from every direction at once: image-based lighting, so it

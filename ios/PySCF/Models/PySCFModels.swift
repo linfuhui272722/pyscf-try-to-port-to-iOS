@@ -222,6 +222,7 @@ struct Capabilities {
     var engine: EngineStatus
     var methods: [String]
     var basisSets: [String]
+    var periodicBasisSets: [String]
     var functionals: [String]
     var availableMethods: [String]
 
@@ -231,6 +232,7 @@ struct Capabilities {
         engine = EngineStatus(json.object("engine") ?? JSONObject([:]))
         methods = json.strings("methods")
         basisSets = json.strings("basisSets")
+        periodicBasisSets = json.strings("periodicBasisSets")
         functionals = json.strings("functionals")
         availableMethods = json.strings("methodsAvailable")
     }
@@ -281,12 +283,14 @@ struct MoleculePreset: Identifiable, Hashable {
 struct PresetCatalog {
     var presets: [MoleculePreset] = []
     var basisSets: [String] = []
+    var periodicBasisSets: [String] = []
     var functionals: [String] = []
     var methods: [String] = []
 
     init(_ json: JSONObject) {
         presets = json.objects("presets").map(MoleculePreset.init)
         basisSets = json.strings("basisSets")
+        periodicBasisSets = json.strings("periodicBasisSets")
         functionals = json.strings("functionals")
         methods = json.strings("methods")
     }
@@ -1379,6 +1383,9 @@ struct OptimisationResult {
     var geometry: GeometryDescription
     var trajectory: [OptimisationStep]
     var log: String
+    var periodic: Bool
+    var cell: CellDescription?
+    var gradientMethod: String?
 
     /// The engine's response, verbatim. See ``ScfResult/json``.
     var json: JSONObject
@@ -1407,6 +1414,9 @@ struct OptimisationResult {
         geometry = GeometryDescription(json.object("geometry") ?? JSONObject([:]))
         trajectory = json.objects("trajectory").map(OptimisationStep.init)
         log = json.value("log") as String? ?? ""
+        periodic = json.value("periodic") as Bool? ?? false
+        cell = json.object("cell").map(CellDescription.init)
+        gradientMethod = json.value("gradientMethod") as String?
     }
 }
 
@@ -1435,6 +1445,8 @@ struct CellDescription: Hashable {
     var kmesh: [Int]
     /// Whether the request stated the dimension or the engine inferred it.
     var dimensionStated: Bool
+    /// True during periodic geometry optimisation, where cell vectors stay fixed.
+    var latticeFixed: Bool
 
     init(_ json: JSONObject) {
         dimension = json.integer("dimension") ?? 0
@@ -1450,6 +1462,7 @@ struct CellDescription: Hashable {
         nKpts = json.integer("nKpts") ?? 1
         kmesh = json.integers("kmesh")
         dimensionStated = json.value("dimensionStated") as Bool? ?? false
+        latticeFixed = json.value("latticeFixed") as Bool? ?? false
     }
 
     /// `5.43 × 5.43 × 5.43 Å, 90°/90°/90°`, the cell as a chemist reads it.
