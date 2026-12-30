@@ -44,9 +44,9 @@ struct MoleculeView: UIViewRepresentable {
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
         view.allowsCameraControl = true
-        // Bright neutral studio canvas matching WebMO so translucent red/yellow/
-        // green/blue surfaces and the ball-and-stick model read cleanly.
-        view.backgroundColor = UIColor(red: 0.96, green: 0.965, blue: 0.975, alpha: 1)
+        // Pure black canvas matching the dark UI so bright translucent orbitals
+        // and rainbow MEP surfaces stand out with high contrast.
+        view.backgroundColor = .black
         // 2x MSAA + on-demand rendering (isPlaying = false, rendersContinuously = false)
         // keeps edges crisp while idling at 0% GPU so the device stays cool.
         view.antialiasingMode = .multisampling2X
@@ -61,12 +61,16 @@ struct MoleculeView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        context.coordinator.update(
+        let changed = context.coordinator.update(
             geometry: geometry, elements: elementTable,
             surface: surface, showsOrbital: showsOrbital,
             orbitalOpacity: orbitalOpacity,
             density: density, showsDensity: showsDensity,
             densityOpacity: densityOpacity)
+        if changed {
+            SCNTransaction.flush()
+            view.setNeedsDisplay()
+        }
     }
 
     // MARK: - Node graph
@@ -186,17 +190,23 @@ struct MoleculeView: UIViewRepresentable {
             scene.rootNode.addChildNode(ambientNode)
         }
 
+        @discardableResult
         func update(geometry: GeometryDescription?, elements: [Element],
                     surface: OrbitalSurface? = nil, showsOrbital: Bool = true,
                     orbitalOpacity: Double = MoleculeLayout.defaultOrbitalOpacity,
                     density: DensitySurface? = nil, showsDensity: Bool = true,
-                    densityOpacity: Double = MoleculeLayout.defaultDensityOpacity) {
+                    densityOpacity: Double = MoleculeLayout.defaultDensityOpacity) -> Bool {
+            var changed = false
             guard let geometry = geometry, !geometry.atoms.isEmpty else {
+                if !content.isHidden || !orbitalNode.isHidden || !densityNode.isHidden {
+                    changed = true
+                }
                 content.isHidden = true
                 orbitalNode.isHidden = true
                 densityNode.isHidden = true
-                return
+                return changed
             }
+            if content.isHidden { changed = true }
             content.isHidden = false
 
             var radii: [String: Double] = [:]
@@ -209,23 +219,34 @@ struct MoleculeView: UIViewRepresentable {
             if signature != current {
                 signature = current
                 rebuild(layout: layout, elements: elements)
+                changed = true
             }
 
+            let prevOrbitalSig = orbitalSignature
+            let prevDensitySig = densitySignature
             updateOrbital(showsOrbital ? surface : nil, centreOfMass: geometry.centreOfMass)
             updateDensity(showsDensity ? density : nil, centreOfMass: geometry.centreOfMass)
+            if prevOrbitalSig != orbitalSignature || prevDensitySig != densitySignature {
+                changed = true
+            }
             if abs(orbitalOpacity - appliedOrbitalOpacity) > 1e-4 {
                 appliedOrbitalOpacity = orbitalOpacity
-                applyOpacity(orbitalOpacity, to: orbitalNode)
+                applyOpacity(orbitalOpacity, to: orbitalNode, useNodeOpacity: false)
+                changed = true
             }
             if abs(densityOpacity - appliedDensityOpacity) > 1e-4 {
                 appliedDensityOpacity = densityOpacity
-                applyOpacity(densityOpacity, to: densityNode, floor: MoleculeLayout.minimumDensityOpacity)
+                applyOpacity(densityOpacity, to: densityNode,
+                             floor: MoleculeLayout.minimumDensityOpacity,
+                             useNodeOpacity: true)
+                changed = true
             }
             // Either overlay can reach past the atoms, so both take part in the
             // framing; otherwise a diffuse cloud is cropped at the viewport.
             let overlay = max(orbitalNode.isHidden ? 0 : orbitalRadius,
                               densityNode.isHidden ? 0 : densityRadius)
             reframe(to: layout.cameraDistance, orbitalRadius: overlay)
+            return changed
         }
 
         /// Sets an overlay's transparency on the materials already built.
@@ -236,11 +257,18 @@ struct MoleculeView: UIViewRepresentable {
         /// so a slider that reaches its bottom still leaves the surface visible
         /// as a shape rather than making it vanish.
         private func applyOpacity(_ opacity: Double, to node: SCNNode,
-                                  floor: Double = MoleculeLayout.minimumOrbitalOpacity) {
+                                  floor: Double = MoleculeLayout.minimumOrbitalOpacity,
+                                  useNodeOpacity: Bool = false) {
             let clamped = min(max(opacity, floor), 1.0)
             node.childNodes.forEach { child in
-                child.geometry?.materials.forEach { material in
-                    material.transparency = CGFloat(clamped)
+                if useNodeOpacity {
+                    // Vertex-coloured geometries in SceneKit Metal honour
+                    // SCNNode.opacity reliably in the transparent blend pass.
+                    child.opacity = CGFloat(clamped)
+                } else {
+                    child.geometry?.materials.forEach { material in
+                        material.transparency = CGFloat(clamped)
+                    }
                 }
             }
         }
@@ -471,7 +499,10 @@ struct MoleculeView: UIViewRepresentable {
             material.specular.contents = UIColor(white: 0.45, alpha: 1)
             material.shininess = 0.20
             material.lightingModel = .blinn
-            material.transparency = CGFloat(opacity)
+            // Keep material.transparency at 1.0 and drive translucency via
+            // node.opacity so SceneKit Metal blends vertex colours cleanly
+            // over the interior ball-and-stick molecule without double-fading.
+            material.transparency = 1.0
             material.transparencyMode = .aOne
             material.isDoubleSided = false
             material.writesToDepthBuffer = MoleculeLayout.cloudWritesDepth
@@ -479,6 +510,7 @@ struct MoleculeView: UIViewRepresentable {
             geometry.materials = [material]
 
             let node = SCNNode(geometry: geometry)
+            node.opacity = CGFloat(opacity)
             node.renderingOrder = renderingOrder
             return node
         }
