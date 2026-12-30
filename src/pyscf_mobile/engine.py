@@ -22,7 +22,7 @@ import time
 import traceback
 from typing import Any, Iterable
 
-from . import core_orbitals, e2 as e2_module, geometry, localized_orbitals, natural_orbitals, orbital_localization, orbital_surface, periodic
+from . import core_orbitals, e2 as e2_module, ezreson as ezreson_module, geometry, localized_orbitals, natural_orbitals, orbital_localization, orbital_surface, periodic
 from .diaglog import crash_probe, get_logger
 
 # --------------------------------------------------------------------------
@@ -1633,6 +1633,51 @@ def run_e2(params: dict) -> dict:
     }
 
 
+
+def run_ezreson(params: dict) -> dict:
+    """EzReson WFRT (Wave Function-based Resonance Theory) analysis.
+
+    Open-source wavefunction-based alternative to Natural Resonance Theory (NRT),
+    built on the converged molecular wavefunction and JANPA NAOs.
+    """
+    start = time.perf_counter()
+    if periodic.is_periodic(params):
+        raise ValueError(
+            "EzReson resonance analysis is defined for finite molecular wavefunctions; "
+            "it is not computed for a periodic cell"
+        )
+    mf, atoms, basis, method, _log = _run_mean_field(params)
+    if _is_periodic(mf):
+        raise ValueError(
+            "EzReson resonance analysis is defined for finite molecular wavefunctions; "
+            "it is not computed for a periodic cell"
+        )
+    mode = str(params.get("mode", "auto")).lower()
+    weight_scheme = str(params.get("weightScheme", "p2wso")).lower()
+    max_lp_raw = params.get("maxLonePairs")
+    max_lp = int(max_lp_raw) if max_lp_raw is not None else None
+    sub_atoms_raw = params.get("subsystemAtoms")
+    sub_atoms = [int(x) for x in sub_atoms_raw] if isinstance(sub_atoms_raw, list) and sub_atoms_raw else None
+    max_structures = int(params.get("maxStructures", 25))
+    analysis = ezreson_module.compute(
+        mf,
+        atoms,
+        mode=mode,
+        weight_scheme=weight_scheme,
+        max_lone_pairs=max_lp,
+        subsystem_atoms=sub_atoms,
+        max_structures=max_structures,
+    )
+    wall_ms = (time.perf_counter() - start) * 1000.0
+    return {
+        "ok": True,
+        "method": f"{method}/{basis}",
+        "energy": round(float(mf.e_tot), 10),
+        "wallTimeMs": round(wall_ms, 3),
+        **analysis,
+    }
+
+
 def analyse_geometry(params: dict) -> dict:
     atoms = _coerce_atoms(params["atoms"])
     return {"ok": True, **geometry.describe(atoms)}
@@ -2346,6 +2391,8 @@ def dispatch(method: str, params: dict) -> dict:
         # sent looking for it under the wrong name.
         "e2": run_e2,
         "perturbation": run_e2,
+        "ezreson": run_ezreson,
+        "resonance": run_ezreson,
         # The method name is the default variant, so "lpo" does not need an
         # explicit kind while "clpo" can still be asked for anything.
         "lpo": lambda params: run_localized_orbitals({**params, "kind": params.get("kind", "lpo")}),

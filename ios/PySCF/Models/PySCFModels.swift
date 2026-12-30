@@ -1654,3 +1654,95 @@ struct PerturbationResult {
         abs(listedStabilizationKcal - totalStabilizationKcal) < 1e-4
     }
 }
+
+/// One Lewis resonance structure returned by EzReson WFRT.
+struct ResonanceStructure: Identifiable {
+    var id: Int { rank }
+    var rank: Int
+    var label: String
+    var projection: Double
+    var coefficient: Double
+    var weight: Double
+    var weightPercent: Double
+    var relativeEnergyKcal: Double
+
+    init(_ json: JSONObject) {
+        rank = json.integer("rank") ?? 0
+        label = json.value("label") as String? ?? ""
+        projection = json.number("projection") ?? 0
+        coefficient = json.number("coefficient") ?? 0
+        weight = json.number("weight") ?? 0
+        weightPercent = json.number("weightPercent") ?? 0
+        relativeEnergyKcal = json.number("relativeEnergyKcal") ?? 0
+    }
+}
+
+/// One NRT-style resonance-weighted bond order derived from EzReson weights.
+struct ResonanceBondOrder: Identifiable {
+    var id: String { "\(i)-\(j)" }
+    var i: Int
+    var j: Int
+    var label: String
+    var resonanceOrder: Double
+    var totalOrder: Double
+    var bonded: Bool
+
+    init(_ json: JSONObject) {
+        i = json.integer("i") ?? 0
+        j = json.integer("j") ?? 0
+        label = json.value("label") as String? ?? ""
+        resonanceOrder = json.number("resonanceOrder") ?? 0
+        totalOrder = json.number("totalOrder") ?? 0
+        bonded = json.value("bonded") as Bool? ?? false
+    }
+}
+
+/// Wave Function-based Resonance Theory (EzReson) analysis result.
+struct ResonanceResult {
+    var mode: String
+    var weightScheme: String
+    var method: String
+    var energy: Double
+    var subsystemLabel: String
+    var atomLabels: [String]
+    var electronCount: Int
+    var pairCount: Int
+    var totalEnumerated: Int
+    var rumerExcluded: Int
+    var activeCount: Int
+    var overlapRank: Int
+    var reproducibility: Double
+    var reproducibilityPercent: Double
+    var resonanceEnergyAu: Double
+    var resonanceEnergyKcal: Double
+    var analysisMethod: String
+    var structures: [ResonanceStructure]
+    var bondOrders: [ResonanceBondOrder]
+    var wallTimeMs: Double
+
+    var json: JSONObject
+
+    init(_ json: JSONObject) {
+        self.json = json
+        mode = json.value("mode") as String? ?? "full"
+        weightScheme = json.value("weightScheme") as String? ?? "p2wso"
+        method = json.value("method") as String? ?? ""
+        energy = json.number("energy") ?? 0
+        subsystemLabel = json.value("subsystemLabel") as String? ?? ""
+        atomLabels = json.strings("atomLabels")
+        electronCount = json.integer("electronCount") ?? 0
+        pairCount = json.integer("pairCount") ?? 0
+        totalEnumerated = json.integer("totalEnumerated") ?? 0
+        rumerExcluded = json.integer("rumerExcluded") ?? 0
+        activeCount = json.integer("activeCount") ?? 0
+        overlapRank = json.integer("overlapRank") ?? 0
+        reproducibility = json.number("reproducibility") ?? 0
+        reproducibilityPercent = json.number("reproducibilityPercent") ?? 0
+        resonanceEnergyAu = json.number("resonanceEnergyAu") ?? 0
+        resonanceEnergyKcal = json.number("resonanceEnergyKcal") ?? 0
+        analysisMethod = json.value("analysisMethod") as String? ?? ""
+        structures = json.objects("structures").map(ResonanceStructure.init)
+        bondOrders = json.objects("bondOrders").map(ResonanceBondOrder.init)
+        wallTimeMs = json.number("wallTimeMs") ?? 0
+    }
+}

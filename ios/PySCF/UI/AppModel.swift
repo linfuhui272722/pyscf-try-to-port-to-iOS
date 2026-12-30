@@ -428,6 +428,13 @@ final class AppModel: ObservableObject {
     /// Identifies the newest E(2) request so rapid CLPO/LPO switches cannot race.
     private var perturbationRequestToken = 0
 
+    /// EzReson WFRT resonance analysis of the last closed-shell run.
+    @Published var resonance: ResonanceResult?
+    @Published var isLoadingResonance = false
+    @Published var resonanceMode: String = "auto"
+    @Published var resonanceWeightScheme: String = "p2wso"
+    private var resonanceRequestToken = 0
+
     @Published var isBusy = false
     @Published var busyLabel = ""
     @Published var errorMessage: String?
@@ -800,6 +807,8 @@ final class AppModel: ObservableObject {
         optimisation = nil
         perturbationRequestToken += 1
         perturbation = nil
+        resonanceRequestToken += 1
+        resonance = nil
         orbitalRequestToken += 1
         viewedOrbital = nil
         orbitalSurface = nil
@@ -926,6 +935,8 @@ final class AppModel: ObservableObject {
             // run clears it rather than leaving stale numbers on screen.
             perturbationRequestToken += 1
             perturbation = nil
+            resonanceRequestToken += 1
+            resonance = nil
             // A new run invalidates the orbital the viewer was drawing: the
             // cube belongs to the old wavefunction.
             orbitalRequestToken += 1
@@ -1016,6 +1027,58 @@ final class AppModel: ObservableObject {
         } catch {
             guard token == perturbationRequestToken else { return }
             perturbation = nil
+            report(error)
+        }
+    }
+
+
+    /// Fetches EzReson WFRT resonance analysis (open-source alternative to NRT).
+    func loadResonance(mode: String? = nil, weightScheme: String? = nil) async {
+        guard let current = result else { return }
+        let chosenMode = mode ?? resonanceMode
+        let chosenScheme = weightScheme ?? resonanceWeightScheme
+        guard !current.periodic else {
+            let message = L("results.resonance.periodicUnsupported")
+            errorMessage = message
+            log("error: \(message)")
+            return
+        }
+        guard spin == 0 else {
+            let message = L("results.resonance.openShellUnsupported")
+            errorMessage = message
+            log("error: \(message)")
+            return
+        }
+
+        resonanceMode = chosenMode
+        resonanceWeightScheme = chosenScheme
+        resonanceRequestToken += 1
+        let token = resonanceRequestToken
+        isLoadingResonance = true
+        defer {
+            if token == resonanceRequestToken {
+                isLoadingResonance = false
+            }
+        }
+        do {
+            let output = try await engine.resonance(
+                atoms: atomSpec,
+                method: current.referenceMethod(spin: spin),
+                basis: basis,
+                xc: functional,
+                charge: charge,
+                spin: spin,
+                mode: chosenMode,
+                weightScheme: chosenScheme)
+            guard token == resonanceRequestToken else { return }
+            resonance = output
+            log("EzReson (\(output.mode)/\(output.weightScheme)): "
+                + "\(output.activeCount) structures, R="
+                + String(format: "%.2f%%", output.reproducibilityPercent)
+                + ", RE=" + String(format: "%.2f kcal/mol", output.resonanceEnergyKcal))
+        } catch {
+            guard token == resonanceRequestToken else { return }
+            resonance = nil
             report(error)
         }
     }

@@ -295,3 +295,25 @@
 "results.e2.compute" = "Compute E(2) (%@)";
 "density.periodicUnsupported" = "The 3D electron density cloud is currently available for isolated molecules only.";
 "orbitals.viewer.periodicUnsupported" = "The 3D orbital isosurface viewer is currently available for isolated molecules only. Band energies and occupations are shown above.";
+
+"results.resonance" = "Resonance analysis (EzReson WFRT)";
+"results.resonance.mode" = "Enumeration mode";
+"results.resonance.mode.auto" = "Auto";
+"results.resonance.mode.full" = "Full WFRT";
+"results.resonance.mode.kekule" = "Kekulé";
+"results.resonance.scheme" = "Weight scheme";
+"results.resonance.prompt" = "Wavefunction-based Lewis resonance analysis (EzReson WFRT, an open-source alternative to NRT). Automatically detects the conjugated subsystem and computes structure weights, resonance energy, and bond orders.";
+"results.resonance.compute" = "Compute Resonance (EzReson)";
+"results.resonance.running" = "Computing NAOs, Pipek-Mezey LMOs and WFRT weights...";
+"results.resonance.periodicUnsupported" = "EzReson resonance analysis is defined for finite molecules, not periodic cells.";
+"results.resonance.openShellUnsupported" = "EzReson WFRT currently supports closed-shell (spin = 0) wavefunctions.";
+"results.resonance.subsystem" = "Subsystem";
+"results.resonance.structuresCount" = "Lewis structures";
+"results.resonance.structuresCountValue" = "%d active / %d total (Rumer excl. %d)";
+"results.resonance.reproducibility" = "Reproducibility";
+"results.resonance.energy" = "Pauling-Wheland RE";
+"results.resonance.topStructures" = "Major resonance structures";
+"results.resonance.bondOrders" = "Resonance bond orders";
+"results.resonance.none" = "No resonance structures were found.";
+"results.resonance.structureDetail" = "P = %.4f · c = %+.4f · ΔE = %.2f kcal/mol";
+"results.resonance.bondOrderValue" = "%.4f (π %.4f)";

@@ -75,6 +75,8 @@ def capabilities() -> dict:
             "wiberg",
             "e2",
             "perturbation",
+            "ezreson",
+            "resonance",
             "lpo",
             "clpo",
             "pm",

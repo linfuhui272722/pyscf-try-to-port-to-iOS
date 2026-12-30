@@ -446,4 +446,31 @@ struct PySCFEngine {
             ]))
         }
     }
+
+    /// EzReson WFRT resonance analysis (wavefunction-based alternative to NRT).
+    func resonance(
+        atoms: String,
+        method: String = "RHF",
+        basis: String = "sto-3g",
+        xc: String = "b3lyp",
+        charge: Int = 0,
+        spin: Int = 0,
+        mode: String = "auto",
+        weightScheme: String = "p2wso",
+        maxStructures: Int = 25
+    ) async throws -> ResonanceResult {
+        try await run {
+            ResonanceResult(try call("ezreson", [
+                "atoms": atoms,
+                "method": method,
+                "basis": basis,
+                "xc": xc,
+                "charge": charge,
+                "spin": spin,
+                "mode": mode,
+                "weightScheme": weightScheme,
+                "maxStructures": maxStructures,
+            ]))
+        }
+    }
 }

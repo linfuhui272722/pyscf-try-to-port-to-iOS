@@ -581,3 +581,150 @@ struct PerturbationPanel: View {
         }
     }
 }
+
+/// EzReson WFRT resonance analysis panel (open-source alternative to NRT).
+struct ResonancePanel: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Panel(title: L("results.resonance"), systemImage: "hexagon.fill") {
+            modePicker
+            schemePicker
+            if model.result?.periodic == true {
+                Text(L("results.resonance.periodicUnsupported"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if model.spin != 0 {
+                Text(L("results.resonance.openShellUnsupported"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if model.isLoadingResonance {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(L("results.resonance.running")).font(.callout).foregroundStyle(.secondary)
+                }
+            } else if let res = model.resonance {
+                summary(res)
+                Divider()
+                structuresList(res)
+                if !res.bondOrders.isEmpty {
+                    Divider()
+                    bondOrdersList(res)
+                }
+            } else {
+                Text(L("results.resonance.prompt"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Button {
+                    Task {
+                        await model.loadResonance(mode: model.resonanceMode,
+                                                  weightScheme: model.resonanceWeightScheme)
+                    }
+                } label: {
+                    Label(L("results.resonance.compute"), systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isBusy || model.isLoadingResonance)
+            }
+        }
+    }
+
+    private var modePicker: some View {
+        Picker(L("results.resonance.mode"), selection: Binding(
+            get: { model.resonanceMode },
+            set: { chosen in
+                model.resonanceMode = chosen
+                if model.resonance != nil {
+                    Task { await model.loadResonance(mode: chosen, weightScheme: model.resonanceWeightScheme) }
+                }
+            }
+        )) {
+            Text(L("results.resonance.mode.auto")).tag("auto")
+            Text(L("results.resonance.mode.full")).tag("full")
+            Text(L("results.resonance.mode.kekule")).tag("kekule")
+        }
+        .pickerStyle(.segmented)
+        .disabled(model.isLoadingResonance || model.result?.periodic == true || model.spin != 0)
+    }
+
+    private var schemePicker: some View {
+        HStack {
+            Text(L("results.resonance.scheme"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker(L("results.resonance.scheme"), selection: Binding(
+                get: { model.resonanceWeightScheme },
+                set: { chosen in
+                    model.resonanceWeightScheme = chosen
+                    if model.resonance != nil {
+                        Task { await model.loadResonance(mode: model.resonanceMode, weightScheme: chosen) }
+                    }
+                }
+            )) {
+                Text("P2WSO").tag("p2wso")
+                Text("Löwdin").tag("lowdin")
+                Text("Mulliken").tag("mulliken")
+                Text("Bickelhaupt").tag("bickelhaupt")
+                Text("Ros-Schuit").tag("ros_schuit")
+            }
+            .pickerStyle(.menu)
+            .disabled(model.isLoadingResonance || model.result?.periodic == true || model.spin != 0)
+        }
+    }
+
+    @ViewBuilder
+    private func summary(_ res: ResonanceResult) -> some View {
+        MetricRow(label: L("results.resonance.subsystem"),
+                  value: res.subsystemLabel,
+                  emphasised: true)
+        MetricRow(label: L("results.resonance.reproducibility"),
+                  value: String(format: "%.2f%%", res.reproducibilityPercent),
+                  emphasised: res.reproducibilityPercent >= 90)
+        MetricRow(label: L("results.resonance.energy"),
+                  value: String(format: "%.2f kcal/mol", res.resonanceEnergyKcal))
+        MetricRow(label: L("results.resonance.structuresCount"),
+                  value: LF("results.resonance.structuresCountValue",
+                            res.activeCount, res.totalEnumerated, res.rumerExcluded))
+        if !res.analysisMethod.isEmpty {
+            Text(res.analysisMethod)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func structuresList(_ res: ResonanceResult) -> some View {
+        Text(L("results.resonance.topStructures"))
+            .font(.subheadline.bold())
+        if res.structures.isEmpty {
+            Text(L("results.resonance.none")).font(.callout).foregroundStyle(.secondary)
+        } else {
+            ForEach(res.structures) { item in
+                VStack(alignment: .leading, spacing: 3) {
+                    MetricRow(label: "#\(item.rank)  \(item.label)",
+                              value: String(format: "%.2f%%", item.weightPercent),
+                              emphasised: item.weightPercent >= 10)
+                    ProgressView(value: max(0, min(1, item.weight)))
+                        .tint(item.weightPercent >= 10 ? .accentColor : .secondary)
+                    Text(LF("results.resonance.structureDetail",
+                            item.projection, item.coefficient, item.relativeEnergyKcal))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bondOrdersList(_ res: ResonanceResult) -> some View {
+        Text(L("results.resonance.bondOrders"))
+            .font(.subheadline.bold())
+        ForEach(res.bondOrders) { bo in
+            MetricRow(label: bo.label,
+                      value: LF("results.resonance.bondOrderValue", bo.totalOrder, bo.resonanceOrder),
+                      emphasised: bo.totalOrder >= 1.25)
+        }
+    }
+}

@@ -27,6 +27,7 @@ struct ResultsView: View {
                     // analyse, and the engine rejects such a request.
                     if !result.periodic {
                         PerturbationPanel()
+                        ResonancePanel()
                     }
                     logPanel(result.log)
                 } else if model.optimisation == nil {

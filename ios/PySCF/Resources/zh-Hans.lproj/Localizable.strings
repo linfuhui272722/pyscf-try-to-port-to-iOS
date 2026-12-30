@@ -295,3 +295,25 @@
 "results.e2.compute" = "计算 E(2)（%@）";
 "density.periodicUnsupported" = "三维电子密度云目前仅支持孤立分子计算。";
 "orbitals.viewer.periodicUnsupported" = "三维轨道等值面目前仅支持孤立分子计算；上方已显示能带/轨道能量与占据数。";
+
+"results.resonance" = "共振结构分析（EzReson WFRT）";
+"results.resonance.mode" = "枚举模式";
+"results.resonance.mode.auto" = "自动";
+"results.resonance.mode.full" = "完整 WFRT";
+"results.resonance.mode.kekule" = "凯库勒";
+"results.resonance.scheme" = "权重方案";
+"results.resonance.prompt" = "基于波函数的 Lewis 共振理论分析（EzReson WFRT，NRT 的开源替代方案）。自动识别共轭子系统并计算共振权重、共振能与共振键级。";
+"results.resonance.compute" = "计算共振分析（EzReson）";
+"results.resonance.running" = "正在计算 NAO、Pipek-Mezey LMO 与 WFRT 权重……";
+"results.resonance.periodicUnsupported" = "EzReson 共振分析仅适用于有限分子体系，不支持周期性晶胞。";
+"results.resonance.openShellUnsupported" = "EzReson WFRT 当前仅支持闭壳层（自旋 = 0）波函数。";
+"results.resonance.subsystem" = "共振子系统";
+"results.resonance.structuresCount" = "Lewis 结构数";
+"results.resonance.structuresCountValue" = "%d 有效 / %d 总计（Rumer 剔除 %d）";
+"results.resonance.reproducibility" = "波函数重现度";
+"results.resonance.energy" = "Pauling-Wheland 共振能";
+"results.resonance.topStructures" = "主要共振结构";
+"results.resonance.bondOrders" = "共振键级";
+"results.resonance.none" = "未找到有效的共振结构。";
+"results.resonance.structureDetail" = "投影 P = %.4f · 系数 %+.4f · ΔE = %.2f kcal/mol";
+"results.resonance.bondOrderValue" = "%.4f（π %.4f）";
