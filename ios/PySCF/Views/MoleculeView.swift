@@ -231,14 +231,13 @@ struct MoleculeView: UIViewRepresentable {
             }
             if abs(orbitalOpacity - appliedOrbitalOpacity) > 1e-4 {
                 appliedOrbitalOpacity = orbitalOpacity
-                applyOpacity(orbitalOpacity, to: orbitalNode, useNodeOpacity: false)
+                applyOpacity(orbitalOpacity, to: orbitalNode)
                 changed = true
             }
             if abs(densityOpacity - appliedDensityOpacity) > 1e-4 {
                 appliedDensityOpacity = densityOpacity
                 applyOpacity(densityOpacity, to: densityNode,
-                             floor: MoleculeLayout.minimumDensityOpacity,
-                             useNodeOpacity: true)
+                             floor: MoleculeLayout.minimumDensityOpacity)
                 changed = true
             }
             // Either overlay can reach past the atoms, so both take part in the
@@ -257,20 +256,16 @@ struct MoleculeView: UIViewRepresentable {
         /// so a slider that reaches its bottom still leaves the surface visible
         /// as a shape rather than making it vanish.
         private func applyOpacity(_ opacity: Double, to node: SCNNode,
-                                  floor: Double = MoleculeLayout.minimumOrbitalOpacity,
-                                  useNodeOpacity: Bool = false) {
+                                  floor: Double = MoleculeLayout.minimumOrbitalOpacity) {
             let clamped = min(max(opacity, floor), 1.0)
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
             node.childNodes.forEach { child in
-                if useNodeOpacity {
-                    // Vertex-coloured geometries in SceneKit Metal honour
-                    // SCNNode.opacity reliably in the transparent blend pass.
-                    child.opacity = CGFloat(clamped)
-                } else {
-                    child.geometry?.materials.forEach { material in
-                        material.transparency = CGFloat(clamped)
-                    }
+                child.geometry?.materials.forEach { material in
+                    material.transparency = CGFloat(clamped)
                 }
             }
+            SCNTransaction.commit()
         }
 
         /// Builds the orbital nodes, or hides them when there is no surface.
@@ -335,7 +330,7 @@ struct MoleculeView: UIViewRepresentable {
                     densityNode.addChildNode(Self.makeColouredNode(
                         mesh,
                         opacity: MoleculeLayout.defaultDensityOpacity,
-                        renderingOrder: 5))
+                        renderingOrder: 10))
                     densityRadius = mesh.boundingRadius
                     appliedDensityOpacity = -1
                 } else {
@@ -452,6 +447,36 @@ struct MoleculeView: UIViewRepresentable {
         /// Roughness is high because the material is physically based: with a
         /// smooth one the lamps concentrate into a small highlight that is
         /// hard on the eyes.
+        private static let mepLutImage: UIImage = makeLutImage(useMEP: true)
+        private static let densityLutImage: UIImage = makeLutImage(useMEP: false)
+
+        private static func makeLutImage(useMEP: Bool) -> UIImage {
+            let width = 256
+            var pixels = [UInt8](repeating: 255, count: width * 4)
+            for x in 0..<width {
+                let u = Double(x) / Double(width - 1)
+                let c = useMEP ? DensityPalette.mepColour(at: u) : DensityPalette.colour(at: u)
+                let offset = x * 4
+                pixels[offset] = UInt8(min(max(c.red * 255.0, 0), 255))
+                pixels[offset + 1] = UInt8(min(max(c.green * 255.0, 0), 255))
+                pixels[offset + 2] = UInt8(min(max(c.blue * 255.0, 0), 255))
+                pixels[offset + 3] = 255
+            }
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+                  let cgImage = CGImage(
+                    width: width, height: 1,
+                    bitsPerComponent: 8, bitsPerPixel: 32,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: provider, decode: nil,
+                    shouldInterpolate: true, intent: .defaultIntent
+                  )
+            else { return UIImage() }
+            return UIImage(cgImage: cgImage)
+        }
+
         private static func makeColouredNode(
             _ mesh: DensityMesh, opacity: Double, renderingOrder: Int
         ) -> SCNNode {
@@ -475,15 +500,15 @@ struct MoleculeView: UIViewRepresentable {
                 dataOffset: MemoryLayout<Float>.size * 3,
                 dataStride: MemoryLayout<Float>.size * 6
             )
-            let colourSource = SCNGeometrySource(
-                data: Data(bytes: mesh.colourData, count: mesh.colourData.count * MemoryLayout<Float>.size),
-                semantic: .color,
+            let texcoordSource = SCNGeometrySource(
+                data: Data(bytes: mesh.uvData, count: mesh.uvData.count * MemoryLayout<Float>.size),
+                semantic: .texcoord,
                 vectorCount: mesh.vertexCount,
                 usesFloatComponents: true,
-                componentsPerVector: 3,
+                componentsPerVector: 2,
                 bytesPerComponent: MemoryLayout<Float>.size,
                 dataOffset: 0,
-                dataStride: MemoryLayout<Float>.size * 3
+                dataStride: MemoryLayout<Float>.size * 2
             )
             let element = SCNGeometryElement(
                 data: Data(bytes: mesh.indices, count: mesh.indices.count * MemoryLayout<Int32>.size),
@@ -492,17 +517,22 @@ struct MoleculeView: UIViewRepresentable {
                 bytesPerIndex: MemoryLayout<Int32>.size
             )
             let geometry = SCNGeometry(
-                sources: [vertexSource, normalSource, colourSource], elements: [element])
+                sources: [vertexSource, normalSource, texcoordSource], elements: [element])
 
+            // Sample a 256x1 1D rainbow LUT texture via .texcoord instead of
+            // using a .color vertex source: SceneKit Metal honours
+            // material.transparency identically to the orbital lobes and also
+            // interpolates the rainbow smoothly per pixel.
             let material = SCNMaterial()
-            material.diffuse.contents = UIColor.white
+            material.diffuse.contents = mesh.usesPotentialRamp ? Self.mepLutImage : Self.densityLutImage
+            material.diffuse.wrapS = .clamp
+            material.diffuse.wrapT = .clamp
+            material.diffuse.minificationFilter = .linear
+            material.diffuse.magnificationFilter = .linear
             material.specular.contents = UIColor(white: 0.45, alpha: 1)
             material.shininess = 0.20
             material.lightingModel = .blinn
-            // Keep material.transparency at 1.0 and drive translucency via
-            // node.opacity so SceneKit Metal blends vertex colours cleanly
-            // over the interior ball-and-stick molecule without double-fading.
-            material.transparency = 1.0
+            material.transparency = CGFloat(opacity)
             material.transparencyMode = .aOne
             material.isDoubleSided = false
             material.writesToDepthBuffer = MoleculeLayout.cloudWritesDepth
@@ -510,7 +540,6 @@ struct MoleculeView: UIViewRepresentable {
             geometry.materials = [material]
 
             let node = SCNNode(geometry: geometry)
-            node.opacity = CGFloat(opacity)
             node.renderingOrder = renderingOrder
             return node
         }

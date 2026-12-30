@@ -104,6 +104,9 @@ struct OrbitalMeshPair {
 struct DensityMesh {
     let vertexData: [Float]
     let colourData: [Float]
+    /// 2 floats per vertex (u, 0.5) indexing a 1D rainbow LUT texture.
+    let uvData: [Float]
+    let usesPotentialRamp: Bool
     let vertexCount: Int
     let indices: [Int32]
     let triangleCount: Int
@@ -121,8 +124,11 @@ struct DensityMesh {
 
         var data = [Float]()
         var colours = [Float]()
+        var uvs = [Float]()
         data.reserveCapacity(phase.vertices.count * 6)
         colours.reserveCapacity(phase.vertices.count * 3)
+        uvs.reserveCapacity(phase.vertices.count * 2)
+        let useMEP = surface.hasPotential
         var radiusSquared: Float = 0
         for (index, vertex) in phase.vertices.enumerated() {
             let position = vertex - shift
@@ -139,10 +145,13 @@ struct DensityMesh {
             // A vertex the payload does not reach takes the cool end of the
             // ramp, so a truncated payload still draws the whole surface rather
             // than dropping the tail.
-            let colour = surface.vertexColour(at: index)
+            let u = useMEP ? surface.mepPosition(at: index) : surface.rampPosition(at: index)
+            let colour = useMEP ? DensityPalette.mepColour(at: u) : DensityPalette.colour(at: u)
             colours.append(Float(colour.red))
             colours.append(Float(colour.green))
             colours.append(Float(colour.blue))
+            uvs.append(Float(min(max(u, 0), 1)))
+            uvs.append(0.5)
         }
 
         // Same guard as ``OrbitalMesh``: a truncated payload renders the
@@ -157,6 +166,8 @@ struct DensityMesh {
 
         vertexData = data
         colourData = colours
+        uvData = uvs
+        usesPotentialRamp = useMEP
         vertexCount = phase.vertices.count
         indices = safe
         triangleCount = safe.count / 3
