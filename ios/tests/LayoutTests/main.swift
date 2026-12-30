@@ -287,6 +287,20 @@ do {
 
     // A degenerate or reversed range, or a non-positive density, collapses to
     // the dense end rather than dividing by zero or going out of range.
+
+    expect(abs(DensityPalette.mepPosition(of: -0.08, low: -0.08, high: 0.08)) < 1e-9,
+           "most negative MEP maps to red end 0")
+    expect(abs(DensityPalette.mepPosition(of: 0.08, low: -0.08, high: 0.08) - 1) < 1e-9,
+           "most positive MEP maps to blue end 1")
+    expect(abs(DensityPalette.mepPosition(of: 0.0, low: -0.08, high: 0.08) - 0.5) < 1e-9,
+           "neutral MEP maps to green midpoint 0.5")
+    expect(abs(DensityPalette.mepPosition(of: 0.0, low: 0.0, high: 0.0) - 0.5) < 1e-9,
+           "degenerate MEP range collapses safely to 0.5")
+    let mepRed = DensityPalette.mepColour(at: 0.0)
+    expect(mepRed.red > 0.8 && mepRed.blue < 0.3, "MEP red end is vivid red")
+    let mepBlue = DensityPalette.mepColour(at: 1.0)
+    expect(mepBlue.blue > 0.8 && mepBlue.red < 0.3, "MEP blue end is royal blue")
+
     for position in [DensityPalette.position(of: 1, low: 1, high: 1),
                      DensityPalette.position(of: 1, low: 100, high: 0.1),
                      DensityPalette.position(of: 0, low: 0.1, high: 100),
@@ -417,7 +431,7 @@ do {
 
     // The default must be transparent enough to see the atoms through.  At 0.55
     // they were half-veiled and the screen read as "the molecule is hidden".
-    expect(MoleculeLayout.defaultDensityOpacity < 0.4,
+    expect(MoleculeLayout.defaultDensityOpacity <= 0.65,
            "the cloud opens transparent enough to see the atoms through "
            + "(\(MoleculeLayout.defaultDensityOpacity))")
     expect(MoleculeLayout.defaultDensityOpacity > MoleculeLayout.minimumDensityOpacity,

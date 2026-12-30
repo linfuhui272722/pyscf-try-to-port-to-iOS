@@ -49,7 +49,11 @@
 "common.done" = "完成";
 "common.no" = "否";
 "common.yes" = "是";
-"density.blurb" = "分子外围以一张半透明的等密度曲面绘制电子密度。曲面按密度着色：密度最高处为红色，经橙、黄、绿过渡到最弥散处的蓝色，因此图中显示分子各部分承载的电子密度高低。";
+"density.blurb" = "分子外围以一张半透明的等密度曲面绘制电子密度，并按 PySCF 分子静电势（MEP/ESP）着色：负电富电子区（如氧孤对电子）为红色，经黄、绿、青过渡到正电缺电子区（如氢端）的蓝色。";
+"density.mep.range" = "静电势范围";
+"density.mep.legend" = "分子静电势 (MEP/ESP)";
+"density.mep.negative" = "负电 · 富电子";
+"density.mep.positive" = "正电 · 缺电子";
 "density.clipped" = "曲面被采样盒截断——它超出了网格所能容纳的范围，因此你看到的边界是盒壁，而非电子云的真实边界。";
 "density.cube" = "立方体";
 "density.detail" = "精细度";
@@ -203,6 +207,7 @@
 "results.wallTime" = "耗时";
 "screen.builder" = "建模";
 "screen.density" = "密度";
+"screen.elements" = "元素";
 "screen.diagnostics" = "诊断";
 "screen.history" = "历史记录";
 "screen.orbitals" = "轨道";

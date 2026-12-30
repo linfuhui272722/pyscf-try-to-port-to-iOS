@@ -522,3 +522,25 @@ def test_an_unrestricted_reference_draws_a_surface():
     assert result["indices"]
     assert result["peak"] > 0
     assert result["vertexDensity"]
+
+
+def test_water_mep_is_negative_near_oxygen_and_positive_near_hydrogen():
+    """Molecular electrostatic potential (MEP/ESP) on water matches textbook chemistry.
+
+    Oxygen carries lone-pair electron density (negative potential -> red end)
+    while hydrogens are partially positive (positive potential -> blue end).
+    """
+    result = _rpc("density_surface", {
+        "atoms": WATER, "basis": "6-31g", "method": "RHF", "pointsPerAxis": 32})
+    verts = _vertices(result)
+    pot = np.asarray(result["vertexPotential"], dtype=float)
+    assert pot.size == len(verts)
+    low, high = result["potentialRange"]
+    assert abs(low - float(pot.min())) < 1e-5
+    assert abs(high - float(pot.max())) < 1e-5
+    assert low < -0.02, f"expected negative MEP over oxygen, got {low}"
+    assert high > 0.02, f"expected positive MEP over hydrogen, got {high}"
+    o_side = pot[verts[:, 2] < -0.5]
+    h_side = pot[verts[:, 2] > 0.8]
+    assert o_side.mean() < 0.0, f"O-side MEP should be negative, got {o_side.mean()}"
+    assert h_side.mean() > 0.0, f"H-side MEP should be positive, got {h_side.mean()}"

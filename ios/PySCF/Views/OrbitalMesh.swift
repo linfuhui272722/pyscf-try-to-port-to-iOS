@@ -139,7 +139,7 @@ struct DensityMesh {
             // A vertex the payload does not reach takes the cool end of the
             // ramp, so a truncated payload still draws the whole surface rather
             // than dropping the tail.
-            let colour = DensityPalette.colour(at: surface.rampPosition(at: index))
+            let colour = surface.vertexColour(at: index)
             colours.append(Float(colour.red))
             colours.append(Float(colour.green))
             colours.append(Float(colour.blue))

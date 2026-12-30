@@ -49,7 +49,11 @@
 "common.done" = "Done";
 "common.no" = "no";
 "common.yes" = "yes";
-"density.blurb" = "The molecule with its electron density drawn around it as one translucent surface of constant density. The surface is coloured by density, red for the densest region through orange, yellow and green to blue for the most diffuse, so the picture shows how much density the molecule carries over each part of it.";
+"density.blurb" = "The molecule wrapped in a translucent electron-density isosurface coloured by its PySCF molecular electrostatic potential (MEP/ESP): negative, electron-rich regions appear red, transitioning through yellow, green, and cyan to blue over positive, electron-poor regions.";
+"density.mep.range" = "Electrostatic potential";
+"density.mep.legend" = "Electrostatic potential (MEP/ESP)";
+"density.mep.negative" = "Negative (e⁻ rich)";
+"density.mep.positive" = "Positive (e⁻ poor)";
 "density.clipped" = "The surface is cut off by the sampling box — it reaches further than the grid could hold, so the edge you see is the box wall rather than the cloud’s real boundary.";
 "density.cube" = "Cube";
 "density.detail" = "Detail";
@@ -203,6 +207,7 @@
 "results.wallTime" = "Wall time";
 "screen.builder" = "Builder";
 "screen.density" = "Density";
+"screen.elements" = "Elements";
 "screen.diagnostics" = "Diagnostics";
 "screen.history" = "History";
 "screen.orbitals" = "Orbitals";

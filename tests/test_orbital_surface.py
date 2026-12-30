@@ -676,3 +676,25 @@ def test_composition_survives_an_unrestricted_reference():
             f"orbital {index + 1} of the unrestricted reference sums to "
             f"{orbital['total']}, not 100")
 
+
+
+def test_every_triangle_stays_within_one_voxel():
+    """No triangle edge may span beyond a single voxel cell's diagonal."""
+    step = np.array([0.2, 0.2, 0.2])
+    origin = np.array([-2.0, -2.0, -2.0])
+    shape = (21, 21, 21)
+    xs = origin[0] + np.arange(shape[0]) * step[0]
+    ys = origin[1] + np.arange(shape[1]) * step[1]
+    zs = origin[2] + np.arange(shape[2]) * step[2]
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+    field = np.exp(-(X * X + Y * Y + Z * Z))
+    mesh = orbital_surface.isosurface(field, shape, origin, step, 0.35)
+    verts = np.asarray(mesh["vertices"], dtype=float)
+    tris = np.asarray(mesh["indices"], dtype=int).reshape(-1, 3)
+    assert len(tris) > 100
+    e01 = np.linalg.norm(verts[tris[:, 1]] - verts[tris[:, 0]], axis=1)
+    e12 = np.linalg.norm(verts[tris[:, 2]] - verts[tris[:, 1]], axis=1)
+    e20 = np.linalg.norm(verts[tris[:, 0]] - verts[tris[:, 2]], axis=1)
+    max_edge = float(max(e01.max(), e12.max(), e20.max()))
+    voxel_diag = float(np.linalg.norm(step))
+    assert max_edge <= voxel_diag + 1e-4, (max_edge, voxel_diag)

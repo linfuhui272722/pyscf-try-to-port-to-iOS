@@ -320,6 +320,12 @@ struct DensityScreen: View {
             MetricRow(
                 label: L("density.contour"),
                 value: String(format: "%.4f e/bohr³", surface.level))
+            if surface.hasPotential {
+                MetricRow(
+                    label: L("density.mep.range"),
+                    value: String(format: "%+.4f ~ %+.4f Ha/e",
+                                  surface.potentialRange[0], surface.potentialRange[1]))
+            }
             Text(L("density.note"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -335,7 +341,34 @@ struct DensityScreen: View {
     /// so the red end is explained first.
     @ViewBuilder
     private var legend: some View {
-        if let surface = model.densitySurface, surface.atoms.count > 0,
+        if let surface = model.densitySurface, surface.hasPotential {
+            let low = surface.potentialRange[0]
+            let high = surface.potentialRange[1]
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L("density.mep.legend"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    LinearGradient(
+                        gradient: Gradient(stops: DensityPalette.mepStops.map { stop in
+                            Gradient.Stop(
+                                color: Color(red: stop.red, green: stop.green, blue: stop.blue),
+                                location: stop.position)
+                        }),
+                        startPoint: .leading,
+                        endPoint: .trailing)
+                    .frame(height: 12)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                    HStack {
+                        Text(String(format: "%+.3f Ha/e · %@", low, L("density.mep.negative")))
+                        Spacer(minLength: 8)
+                        Text(String(format: "%@ · %+.3f Ha/e", L("density.mep.positive"), high))
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                }
+            }
+        } else if let surface = model.densitySurface, surface.atoms.count > 0,
            surface.densityRange.count == 2 {
             let low = surface.densityRange[0]
             let high = surface.densityRange[1]

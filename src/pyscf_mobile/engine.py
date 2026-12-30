@@ -2114,6 +2114,48 @@ def _density_vertex_colours(mf, atoms: list[dict], vertices: list) -> dict:
     }
 
 
+
+def _density_vertex_mep(mf, vertices: list[float]) -> dict:
+    """Exact molecular electrostatic potential (MEP/ESP) at every surface vertex.
+
+    Evaluates V(r) = sum_A Z_A / |r - R_A| - Tr(P * <mu | 1/|r - r'| | nu>)
+    in atomic units (Hartree per elementary charge, Ha/e) using PySCF's
+    vectorised ``int1e_grids`` integral in bounded memory chunks.  Negative
+    values mark electron-rich regions (e.g. oxygen lone pairs, coloured red in
+    WebMO); positive values mark electron-poor regions (e.g. hydrogens, blue).
+    """
+    if not vertices:
+        return {"vertexPotential": [], "potentialRange": [0.0, 0.0]}
+
+    coords_bohr = np.asarray(vertices, dtype=float).reshape(-1, 3) / _BOHR_TO_ANGSTROM
+    mol = mf.mol
+    dm = np.asarray(mf.make_rdm1(), dtype=float)
+    if dm.ndim == 3:  # unrestricted references carry alpha/beta blocks
+        dm = dm[0] + dm[1]
+
+    atom_coords = np.asarray(mol.atom_coords(), dtype=float)
+    charges = np.asarray(mol.atom_charges(), dtype=float)
+    dists = np.linalg.norm(coords_bohr[:, None, :] - atom_coords[None, :, :], axis=2)
+    v_nuc = np.sum(charges[None, :] / np.maximum(dists, 1e-6), axis=1)
+
+    n_pts = len(coords_bohr)
+    v_elec = np.empty(n_pts, dtype=float)
+    chunk = 256
+    for start in range(0, n_pts, chunk):
+        pts = coords_bohr[start:start + chunk]
+        ints = mol.intor("int1e_grids", grids=pts)
+        v_elec[start:start + chunk] = -np.einsum("gij,ij->g", ints, dm)
+
+    mep = v_nuc + v_elec
+    finite = mep[np.isfinite(mep)]
+    low = float(finite.min()) if finite.size else 0.0
+    high = float(finite.max()) if finite.size else 0.0
+    return {
+        "vertexPotential": [round(float(value), 6) for value in mep],
+        "potentialRange": [round(low, 6), round(high, 6)],
+    }
+
+
 def run_density_surface(params: dict) -> dict:
     """The total electron density as one isosurface, coloured by density.
 
@@ -2183,6 +2225,7 @@ def run_density_surface(params: dict) -> dict:
     mesh = orbital_surface.isosurface(
         values, values.shape, np.asarray(origin), np.asarray(step), level)
     colours = _density_vertex_colours(mf, atoms, mesh["vertices"])
+    mep = _density_vertex_mep(mf, mesh["vertices"])
 
     wall_ms = (time.perf_counter() - start) * 1000.0
     return {
@@ -2202,6 +2245,8 @@ def run_density_surface(params: dict) -> dict:
         "atoms": colours["atoms"],
         "vertexDensity": colours["vertexDensity"],
         "densityRange": colours["densityRange"],
+        "vertexPotential": mep["vertexPotential"],
+        "potentialRange": mep["potentialRange"],
         "triangles": len(mesh["indices"]) // 3,
         **mesh,
     }

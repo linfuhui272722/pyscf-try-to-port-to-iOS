@@ -197,6 +197,13 @@ def isosurface(
             if cell_indices.size == 0:
                 continue
             for triangle in triangles:
+                # Collect the 3 corners per cell and interleave them as
+                # (N_cells, 3, 6) -> (N_cells * 3, 6) so every consecutive
+                # triple in ``rows`` belongs to the SAME cell's triangle.
+                # Concatenating all N_cells of corner 0, then corner 1, then
+                # corner 2 connected vertices from different cells across the
+                # entire molecule into giant jagged shards.
+                tri_corners = []
                 for vertex_a, vertex_b in triangle:
                     edge = _edge_index(vertex_a, vertex_b)
                     a, b = _TET_EDGES[edge]
@@ -216,10 +223,10 @@ def isosurface(
                     gradient_b = corner_gradients[tetrahedron[b]].reshape(-1, 3)[cell_indices]
                     gradients = gradient_a + (gradient_b - gradient_a) * fraction[:, None]
 
-                    triangle_cells.append(cell_indices)
-                    triangle_edges.append(
-                        np.concatenate([points, gradients], axis=1)
-                    )
+                    tri_corners.append(np.concatenate([points, gradients], axis=1))
+
+                triangle_cells.append(cell_indices)
+                triangle_edges.append(np.stack(tri_corners, axis=1).reshape(-1, 6))
 
     if not triangle_edges:
         return {"vertices": [], "normals": [], "indices": []}
@@ -271,17 +278,33 @@ def isosurface(
         # Keeping one copy is exact (a triangle is determined by its three
         # vertices), and it removes about a quarter of the triangles, which is
         # payload and GPU time the phone does not have to spend.
-        key = np.sort(triangles, axis=1)
-        _unique_keys, first_seen = np.unique(key, axis=0, return_index=True)
-        triangles = triangles[np.sort(first_seen)]
+        # Drop degenerate triangles whose vertices collapsed onto a shared
+        # edge/corner during welding.
+        distinct = (
+            (triangles[:, 0] != triangles[:, 1])
+            & (triangles[:, 1] != triangles[:, 2])
+            & (triangles[:, 0] != triangles[:, 2])
+        )
+        triangles = triangles[distinct]
 
-        p0 = vertices[triangles[:, 0]]
-        p1 = vertices[triangles[:, 1]]
-        p2 = vertices[triangles[:, 2]]
-        geometric = np.cross(p1 - p0, p2 - p0)
-        reference = vertex_normals[triangles].sum(axis=1)
-        opposes = np.einsum("ij,ij->i", geometric, reference) < 0
-        triangles[opposes] = triangles[opposes][:, [0, 2, 1]]
+        if triangles.size:
+            key = np.sort(triangles, axis=1)
+            _unique_keys, first_seen = np.unique(key, axis=0, return_index=True)
+            triangles = triangles[np.sort(first_seen)]
+
+            p0 = vertices[triangles[:, 0]]
+            p1 = vertices[triangles[:, 1]]
+            p2 = vertices[triangles[:, 2]]
+            geometric = np.cross(p1 - p0, p2 - p0)
+            # Drop near-zero-area slivers that produce noisy specular streaks.
+            non_degenerate = np.linalg.norm(geometric, axis=1) > 1e-12
+            triangles = triangles[non_degenerate]
+            geometric = geometric[non_degenerate]
+
+            if triangles.size:
+                reference = vertex_normals[triangles].sum(axis=1)
+                opposes = np.einsum("ij,ij->i", geometric, reference) < 0
+                triangles[opposes] = triangles[opposes][:, [0, 2, 1]]
         inverse = triangles.ravel()
 
     return {

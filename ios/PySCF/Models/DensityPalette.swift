@@ -45,11 +45,11 @@ enum DensityPalette {
     /// yellow and green through the bonding region, and blue for the diffuse
     /// cloud that reaches furthest out.
     static let stops: [Stop] = [
-        Stop(0.00, 0.55, 0.05, 0.06),  // deep red
-        Stop(0.25, 0.93, 0.35, 0.05),  // orange
-        Stop(0.50, 0.97, 0.82, 0.12),  // yellow
-        Stop(0.75, 0.20, 0.72, 0.28),  // green
-        Stop(1.00, 0.12, 0.34, 0.85),  // blue
+        Stop(0.00, 0.94, 0.09, 0.09),  // vivid red
+        Stop(0.25, 0.98, 0.46, 0.06),  // warm orange
+        Stop(0.50, 0.98, 0.90, 0.14),  // bright yellow
+        Stop(0.75, 0.18, 0.86, 0.36),  // fresh green
+        Stop(1.00, 0.14, 0.38, 0.96),  // royal blue
     ]
 
     /// The ramp's colour at ``position``, clamped to its ends.
@@ -98,5 +98,42 @@ enum DensityPalette {
         // Highest density is at position 0, so the ramp is entered from its red
         // end as the density rises.
         return min(max((logHigh - logValue) / span, 0), 1)
+    }
+
+    /// WebMO-style rainbow stops for molecular electrostatic potential (MEP/ESP):
+    /// red at the most negative (electron-rich) end, yellow-orange, green at
+    /// neutral, cyan, and royal blue at the most positive (electron-poor) end.
+    static let mepStops: [Stop] = [
+        Stop(0.00, 0.94, 0.14, 0.14),  // vivid red (negative, electron-rich)
+        Stop(0.25, 0.98, 0.72, 0.12),  // warm yellow-orange
+        Stop(0.50, 0.18, 0.88, 0.36),  // fresh green (neutral)
+        Stop(0.75, 0.12, 0.76, 0.94),  // bright cyan
+        Stop(1.00, 0.18, 0.36, 0.96),  // royal blue (positive, electron-poor)
+    ]
+
+    /// Interpolates ``mepStops`` at ``position`` in [0, 1].
+    static func mepColour(at position: Double) -> (red: Double, green: Double, blue: Double) {
+        let value = position.isFinite ? min(max(position, 0), 1) : 0.5
+        for index in 1..<mepStops.count where value <= mepStops[index].position {
+            let low = mepStops[index - 1]
+            let high = mepStops[index]
+            let span = high.position - low.position
+            let t = span > 0 ? (value - low.position) / span : 0
+            return (
+                red: low.red + (high.red - low.red) * t,
+                green: low.green + (high.green - low.green) * t,
+                blue: low.blue + (high.blue - low.blue) * t
+            )
+        }
+        let last = mepStops[mepStops.count - 1]
+        return (red: last.red, green: last.green, blue: last.blue)
+    }
+
+    /// Maps an electrostatic potential value (Ha/e) linearly onto [0, 1]:
+    /// 0 at ``low`` (most negative / red) and 1 at ``high`` (most positive / blue).
+    /// A flat/degenerate range collapses to 0.5 (neutral green).
+    static func mepPosition(of potential: Double, low: Double, high: Double) -> Double {
+        guard potential.isFinite, low.isFinite, high.isFinite, high > low else { return 0.5 }
+        return min(max((potential - low) / (high - low), 0), 1)
     }
 }

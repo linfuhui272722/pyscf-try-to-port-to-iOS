@@ -44,10 +44,16 @@ struct MoleculeView: UIViewRepresentable {
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
         view.allowsCameraControl = true
-        view.backgroundColor = .clear
-        view.antialiasingMode = .multisampling4X
-        // Custom lights are installed below. Leaving this on as well double-lit
-        // the model and washed out the CPK colours.
+        // Bright neutral studio canvas matching WebMO so translucent red/yellow/
+        // green/blue surfaces and the ball-and-stick model read cleanly.
+        view.backgroundColor = UIColor(red: 0.96, green: 0.965, blue: 0.975, alpha: 1)
+        // 2x MSAA + on-demand rendering (isPlaying = false, rendersContinuously = false)
+        // keeps edges crisp while idling at 0% GPU so the device stays cool.
+        view.antialiasingMode = .multisampling2X
+        view.isPlaying = false
+        view.rendersContinuously = false
+        view.isJitteringEnabled = false
+        view.preferredFramesPerSecond = 60
         view.autoenablesDefaultLighting = false
         view.scene = SCNScene()
         context.coordinator.installRig(in: view)
@@ -96,6 +102,8 @@ struct MoleculeView: UIViewRepresentable {
         /// How far the current density cloud reaches.
         private var densityRadius: Double = 0
         private var cameraDistance: Double = 0
+        private var appliedOrbitalOpacity: Double = -1
+        private var appliedDensityOpacity: Double = -1
 
         func installRig(in view: SCNView) {
             guard let scene = view.scene else { return }
@@ -141,58 +149,41 @@ struct MoleculeView: UIViewRepresentable {
         /// is the light image's intensity instead, which is also what flattens
         /// the rig's residual directionality — see
         /// ``MoleculeLayout/environmentIntensity``.
-        private func installLights(in scene: SCNScene) {
-            for lamp in MoleculeLayout.lamps {
-                let light = SCNLight()
-                light.type = .directional
-                light.intensity = CGFloat(lamp.intensity)
-
-                let node = SCNNode()
-                node.light = light
-                // A SceneKit directional light shines along its local -Z axis.
-                // Orient each lamp so light arrives from (lamp.x, lamp.y, lamp.z)
-                // inward toward the molecule at the origin, independent of
-                // camera distance or molecule size.
-                let inward = SCNVector3(Float(-lamp.x), Float(-lamp.y), Float(-lamp.z)).normalized
-                node.orientation = Self.orientation(from: SCNVector3(0, 0, -1), to: inward)
-                scene.rootNode.addChildNode(node)
-            }
-
-            // Light from every direction at once: image-based lighting, so it
-            // reaches the crevices between the lamps that no lamp can, and being
-            // uniform it adds light without adding a direction.  This carries
-            // most of the illumination; the lamps only shape the form.
-            scene.lightingEnvironment.contents = Self.lightFaces()
-            scene.lightingEnvironment.intensity =
-                CGFloat(MoleculeLayout.environmentIntensity)
-        }
-
-        /// The surrounding light image, as the six faces of a cube map.
+        /// Lightweight WebMO-style studio lighting attached to the camera.
         ///
-        /// A cube map rather than one image because that is the form SceneKit
-        /// reads without having to guess at a projection, and it is the form the
-        /// property documents.  The faces are flat grey to within the deliberate
-        /// spread documented on ``MoleculeLayout.environmentSpread``; a light
-        /// image with real variation would be a direction the model is lit from,
-        /// which is the thing this rig exists to avoid.
-        private static func lightFaces() -> [UIImage] {
-            let size = 8
-            let grey = CGFloat(MoleculeLayout.environmentGrey)
-            let spread = CGFloat(MoleculeLayout.environmentSpread)
-            return (0..<6).map { face in
-                // Faces vary in brightness by a fixed small amount, so the six
-                // are not identical but the image stays flat enough to read as
-                // "light from everywhere".
-                let shade = grey * (1 + spread * Double(face - 3) / 3)
-                let renderer = UIGraphicsImageRenderer(
-                    size: CGSize(width: size, height: size))
-                return renderer.image { context in
-                    context.cgContext.setFillColor(
-                        UIColor(white: shade, alpha: 1).cgColor)
-                    context.cgContext.fill(
-                        CGRect(x: 0, y: 0, width: size, height: size))
-                }
-            }
+        /// Uses two camera-space directional lights (front-upper-left key +
+        /// front-lower-right fill) and one ambient light with Blinn-Phong
+        /// shading — zero IBL cube map and zero heavy PBR passes — so the front
+        /// face always stays bright and silky-smooth as you rotate while keeping
+        /// GPU power draw minimal.
+        private func installLights(in scene: SCNScene) {
+            let keyLight = SCNLight()
+            keyLight.type = .directional
+            keyLight.color = UIColor.white
+            keyLight.intensity = 900
+            let keyNode = SCNNode()
+            keyNode.light = keyLight
+            let keyInward = SCNVector3(0.40, -0.55, -0.73).normalized
+            keyNode.orientation = Self.orientation(from: SCNVector3(0, 0, -1), to: keyInward)
+            cameraNode.addChildNode(keyNode)
+
+            let fillLight = SCNLight()
+            fillLight.type = .directional
+            fillLight.color = UIColor(red: 0.94, green: 0.97, blue: 1.0, alpha: 1)
+            fillLight.intensity = 420
+            let fillNode = SCNNode()
+            fillNode.light = fillLight
+            let fillInward = SCNVector3(-0.55, 0.40, -0.73).normalized
+            fillNode.orientation = Self.orientation(from: SCNVector3(0, 0, -1), to: fillInward)
+            cameraNode.addChildNode(fillNode)
+
+            let ambientLight = SCNLight()
+            ambientLight.type = .ambient
+            ambientLight.color = UIColor.white
+            ambientLight.intensity = 380
+            let ambientNode = SCNNode()
+            ambientNode.light = ambientLight
+            scene.rootNode.addChildNode(ambientNode)
         }
 
         func update(geometry: GeometryDescription?, elements: [Element],
@@ -222,8 +213,14 @@ struct MoleculeView: UIViewRepresentable {
 
             updateOrbital(showsOrbital ? surface : nil, centreOfMass: geometry.centreOfMass)
             updateDensity(showsDensity ? density : nil, centreOfMass: geometry.centreOfMass)
-            applyOpacity(orbitalOpacity, to: orbitalNode)
-            applyOpacity(densityOpacity, to: densityNode, floor: MoleculeLayout.minimumDensityOpacity)
+            if abs(orbitalOpacity - appliedOrbitalOpacity) > 1e-4 {
+                appliedOrbitalOpacity = orbitalOpacity
+                applyOpacity(orbitalOpacity, to: orbitalNode)
+            }
+            if abs(densityOpacity - appliedDensityOpacity) > 1e-4 {
+                appliedDensityOpacity = densityOpacity
+                applyOpacity(densityOpacity, to: densityNode, floor: MoleculeLayout.minimumDensityOpacity)
+            }
             // Either overlay can reach past the atoms, so both take part in the
             // framing; otherwise a diffuse cloud is cropped at the viewport.
             let overlay = max(orbitalNode.isHidden ? 0 : orbitalRadius,
@@ -276,6 +273,7 @@ struct MoleculeView: UIViewRepresentable {
                     orbitalNode.addChildNode(Self.makeOrbitalNode(negative, phase: .negative))
                 }
                 orbitalRadius = meshes.boundingRadius
+                appliedOrbitalOpacity = -1
             }
         }
 
@@ -311,6 +309,7 @@ struct MoleculeView: UIViewRepresentable {
                         opacity: MoleculeLayout.defaultDensityOpacity,
                         renderingOrder: 5))
                     densityRadius = mesh.boundingRadius
+                    appliedDensityOpacity = -1
                 } else {
                     densityRadius = 0
                 }
@@ -322,11 +321,11 @@ struct MoleculeView: UIViewRepresentable {
 
         /// An orbital lobe as a SceneKit node, shaded by the mesh's own normals.
         private static func makeOrbitalNode(_ mesh: OrbitalMesh, phase: Phase) -> SCNNode {
-            // Two hues that read as opposite phases, translucent so the atoms
-            // inside the envelope stay visible.
+            // WebMO-style crimson red and royal blue lobes with glossy Blinn
+            // shading so the ball-and-stick molecule remains clearly visible inside.
             let colour: UIColor = phase == .positive
-                ? UIColor(red: 0.30, green: 0.55, blue: 0.95, alpha: 1)
-                : UIColor(red: 0.95, green: 0.45, blue: 0.25, alpha: 1)
+                ? UIColor(red: 0.93, green: 0.25, blue: 0.25, alpha: 1)
+                : UIColor(red: 0.22, green: 0.36, blue: 0.92, alpha: 1)
             return makeSurfaceNode(
                 mesh, colour: colour,
                 opacity: MoleculeLayout.defaultOrbitalOpacity, renderingOrder: 10)
@@ -379,11 +378,11 @@ struct MoleculeView: UIViewRepresentable {
 
             let material = SCNMaterial()
             material.diffuse.contents = colour
-            material.emission.contents = colour.withAlphaComponent(0.25)
+            material.specular.contents = UIColor(white: 0.65, alpha: 1)
+            material.shininess = 0.22
             material.transparency = CGFloat(opacity)
-            material.lightingModel = .physicallyBased
-            material.roughness.contents = 0.6
-            material.metalness.contents = 0.0
+            material.transparencyMode = .aOne
+            material.lightingModel = .blinn
             material.isDoubleSided = false
             material.writesToDepthBuffer = MoleculeLayout.orbitalWritesDepth
             material.blendMode = .alpha
@@ -469,10 +468,11 @@ struct MoleculeView: UIViewRepresentable {
 
             let material = SCNMaterial()
             material.diffuse.contents = UIColor.white
-            material.lightingModel = .physicallyBased
-            material.roughness.contents = CGFloat(MoleculeLayout.cloudRoughness)
-            material.metalness.contents = 0.0
+            material.specular.contents = UIColor(white: 0.45, alpha: 1)
+            material.shininess = 0.20
+            material.lightingModel = .blinn
             material.transparency = CGFloat(opacity)
+            material.transparencyMode = .aOne
             material.isDoubleSided = false
             material.writesToDepthBuffer = MoleculeLayout.cloudWritesDepth
             material.blendMode = .alpha
@@ -549,11 +549,9 @@ struct MoleculeView: UIViewRepresentable {
 
             let material = SCNMaterial()
             material.diffuse.contents = colour.uiColor
-            material.specular.contents = UIColor.white
-            material.shininess = 0.6
-            material.lightingModel = .physicallyBased
-            material.roughness.contents = 0.35
-            material.metalness.contents = 0.05
+            material.specular.contents = UIColor(white: 0.75, alpha: 1)
+            material.shininess = 0.35
+            material.lightingModel = .blinn
             sphere.materials = [material]
 
             let node = SCNNode(geometry: sphere)
@@ -574,9 +572,10 @@ struct MoleculeView: UIViewRepresentable {
             let cylinder = SCNCylinder(radius: CGFloat(radius), height: CGFloat(length))
             cylinder.radialSegmentCount = 24
             let material = SCNMaterial()
-            material.diffuse.contents = UIColor.systemGray.withAlphaComponent(0.85)
-            material.lightingModel = .physicallyBased
-            material.roughness.contents = 0.5
+            material.diffuse.contents = UIColor(white: 0.72, alpha: 1)
+            material.specular.contents = UIColor(white: 0.55, alpha: 1)
+            material.shininess = 0.25
+            material.lightingModel = .blinn
             cylinder.materials = [material]
 
             let node = SCNNode(geometry: cylinder)

@@ -1135,6 +1135,11 @@ struct DensitySurface {
     /// The lowest and highest vertex density on this surface, ``[low, high]``,
     /// which the ramp is scaled to.
     var densityRange: [Double]
+    /// One entry per vertex: the molecular electrostatic potential (MEP/ESP)
+    /// in Hartree/e at that vertex on the density isosurface.
+    var vertexPotential: [Double]
+    /// The lowest and highest MEP on this surface, ``[low, high]``, in Ha/e.
+    var potentialRange: [Double]
 
     init(_ json: JSONObject) {
         method = json.value("method") ?? ""
@@ -1153,6 +1158,8 @@ struct DensitySurface {
         mesh = OrbitalPhase(json)
         vertexDensity = json.doubles("vertexDensity")
         densityRange = json.doubles("densityRange")
+        vertexPotential = json.doubles("vertexPotential")
+        potentialRange = json.doubles("potentialRange")
     }
 
     var triangleCount: Int { mesh.triangleCount }
@@ -1178,6 +1185,29 @@ struct DensitySurface {
     func rampPosition(at vertex: Int) -> Double {
         guard let value = density(at: vertex), densityRange.count == 2 else { return 1 }
         return DensityPalette.position(of: value, low: densityRange[0], high: densityRange[1])
+    }
+
+    var hasPotential: Bool {
+        vertexPotential.count == mesh.vertices.count && potentialRange.count == 2
+    }
+
+    func potential(at vertex: Int) -> Double? {
+        guard vertex >= 0, vertex < vertexPotential.count else { return nil }
+        return vertexPotential[vertex]
+    }
+
+    func mepPosition(at vertex: Int) -> Double {
+        guard let value = potential(at: vertex), potentialRange.count == 2 else { return 0.5 }
+        return DensityPalette.mepPosition(of: value, low: potentialRange[0], high: potentialRange[1])
+    }
+
+    /// RGB vertex colour: uses PySCF MEP/ESP when available, falling back to
+    /// nuclear-density colouring for older cached payloads.
+    func vertexColour(at vertex: Int) -> (red: Double, green: Double, blue: Double) {
+        if hasPotential {
+            return DensityPalette.mepColour(at: mepPosition(at: vertex))
+        }
+        return DensityPalette.colour(at: rampPosition(at: vertex))
     }
 
     /// The atoms ordered by how much density they carry at their nucleus,

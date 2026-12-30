@@ -43,7 +43,7 @@ struct MoleculeLayout {
     /// shape while the atoms inside stay readable.
     static let minimumOrbitalOpacity = 0.05
     static let maximumOrbitalOpacity = 1.0
-    static let defaultOrbitalOpacity = 0.55
+    static let defaultOrbitalOpacity = 0.65
     /// The same range for the density surface.
     ///
     /// The default is low because this envelope **closes around the whole
@@ -54,7 +54,7 @@ struct MoleculeLayout {
     /// so the bottom of the slider leaves a visible shell rather than nothing.
     static let minimumDensityOpacity = 0.05
     static let maximumDensityOpacity = 1.0
-    static let defaultDensityOpacity = 0.28
+    static let defaultDensityOpacity = 0.55
 
     /// One lamp of the light rig, as an inward-shining unit direction in world space.
     struct Lamp: Equatable {
