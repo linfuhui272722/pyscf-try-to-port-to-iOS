@@ -333,7 +333,7 @@
 "editor.tool.cleanup" = "清理";
 "editor.emptyHint" = "轻点空白放置原子，在两原子间拖拽即可连键";
 "editor.hint.build" = "点空白放原子 · 原子间拖拽连键/升级键级(1/2/3) · 拖向空白自动连新原子";
-"editor.hint.select" = "点原子选中/调电荷/删除 · 拖拽移动原子 · 点化学键切换键级";
+"editor.hint.select" = "点选 1–4 个原子可调键长/键角/二面角 · 点化学键直接旋转该键 · 拖拽移动原子";
 "editor.hint.rotate" = "单指拖拽 3D 旋转 · 双指缩放视角";
 "editor.totalCharge" = "总电荷 %@";
 "editor.cleanup.addedH" = "已自动补全 %d 个氢并优化构型";
@@ -419,3 +419,14 @@
 "results.ir.badgeFast" = "当前模式：快速（level-1 DFT 网格，CPHF 1e-6）";
 "results.ir.badgePrecise" = "当前模式：精确（标准 DFT 网格，CPHF 1e-9）";
 "results.export.gaussian" = "一键导出";
+
+"editor.adjust.bondLength" = "键长";
+"editor.adjust.bondAngle" = "键角";
+"editor.adjust.dihedral" = "二面角";
+"editor.adjust.rotateBond" = "旋转此键";
+"editor.adjust.apply" = "应用";
+"editor.adjust.clearSelection" = "清除";
+"editor.adjust.flipSide" = "切换旋转端";
+"editor.adjust.rotatingSide" = "旋转 %@ 端基团";
+"editor.adjust.ringBondWarning" = "该键位于环内，无法直接自由旋转";
+"editor.adjust.ringNotice" = "环内键：无法在不破坏环的前提下自由扭转";

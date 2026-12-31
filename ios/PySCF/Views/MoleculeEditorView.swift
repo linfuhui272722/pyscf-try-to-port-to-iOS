@@ -88,7 +88,20 @@ final class MoleculeEditorState: ObservableObject {
     @Published var bonds: [EditorBond] = []
     @Published var activeTool: MoleculeEditorTool = .build
     @Published var activeElement: String = "C"
-    @Published var selectedAtomIndex: Int? = nil
+    @Published var selectedAtomIndices: [Int] = []
+    @Published var selectedBondIndex: Int? = nil
+
+    var selectedAtomIndex: Int? {
+        get { selectedAtomIndices.last }
+        set {
+            if let idx = newValue {
+                selectedAtomIndices = [idx]
+            } else {
+                selectedAtomIndices = []
+            }
+            selectedBondIndex = nil
+        }
+    }
     @Published var isCleaning: Bool = false
     @Published var statusNote: String? = nil
     @Published var reframeToken: Int = 0
@@ -123,8 +136,9 @@ final class MoleculeEditorState: ObservableObject {
         guard let prev = undoStack.popLast() else { return }
         atoms = prev.atoms
         bonds = prev.bonds
-        if let sel = selectedAtomIndex, sel >= atoms.count {
-            selectedAtomIndex = nil
+        selectedAtomIndices = selectedAtomIndices.filter { $0 >= 0 && $0 < atoms.count }
+        if let bIdx = selectedBondIndex, bIdx >= bonds.count {
+            selectedBondIndex = nil
         }
         statusNote = nil
     }
@@ -220,6 +234,257 @@ final class MoleculeEditorState: ObservableObject {
         statusNote = nil
     }
 
+    func clearSelection() {
+        selectedAtomIndices = []
+        selectedBondIndex = nil
+    }
+
+    func toggleSelectAtom(_ index: Int) {
+        guard index >= 0 && index < atoms.count else { return }
+        if let pos = selectedAtomIndices.firstIndex(of: index) {
+            selectedAtomIndices.remove(at: pos)
+        } else {
+            if selectedAtomIndices.count >= 4 {
+                selectedAtomIndices.removeFirst()
+            }
+            selectedAtomIndices.append(index)
+        }
+        if selectedAtomIndices.count == 2 {
+            let a = min(selectedAtomIndices[0], selectedAtomIndices[1])
+            let b = max(selectedAtomIndices[0], selectedAtomIndices[1])
+            selectedBondIndex = bonds.firstIndex(where: { min($0.i, $0.j) == a && max($0.i, $0.j) == b })
+        } else {
+            selectedBondIndex = nil
+        }
+        statusNote = nil
+    }
+
+    func selectBond(_ bondIndex: Int) {
+        guard bondIndex >= 0 && bondIndex < bonds.count else { return }
+        let bond = bonds[bondIndex]
+        guard bond.i >= 0, bond.j >= 0, bond.i < atoms.count, bond.j < atoms.count else { return }
+        selectedBondIndex = bondIndex
+        selectedAtomIndices = [bond.i, bond.j]
+        statusNote = nil
+    }
+
+    // MARK: - 3D Internal Coordinate Measurements & Adjustments (WebMO-style)
+
+    private struct Vec3 {
+        var x: Double
+        var y: Double
+        var z: Double
+
+        static func + (lhs: Vec3, rhs: Vec3) -> Vec3 { Vec3(x: lhs.x + rhs.x, y: lhs.y + rhs.y, z: lhs.z + rhs.z) }
+        static func - (lhs: Vec3, rhs: Vec3) -> Vec3 { Vec3(x: lhs.x - rhs.x, y: lhs.y - rhs.y, z: lhs.z - rhs.z) }
+        static func * (lhs: Vec3, rhs: Double) -> Vec3 { Vec3(x: lhs.x * rhs, y: lhs.y * rhs, z: lhs.z * rhs) }
+
+        var norm: Double { (x * x + y * y + z * z).squareRoot() }
+
+        func normalized() -> Vec3? {
+            let n = norm
+            guard n > 1e-10 else { return nil }
+            return Vec3(x: x / n, y: y / n, z: z / n)
+        }
+
+        static func dot(_ a: Vec3, _ b: Vec3) -> Double {
+            a.x * b.x + a.y * b.y + a.z * b.z
+        }
+
+        static func cross(_ a: Vec3, _ b: Vec3) -> Vec3 {
+            Vec3(
+                x: a.y * b.z - a.z * b.y,
+                y: a.z * b.x - a.x * b.z,
+                z: a.x * b.y - a.y * b.x
+            )
+        }
+    }
+
+    private func atomPos(_ idx: Int) -> Vec3 {
+        Vec3(x: atoms[idx].x, y: atoms[idx].y, z: atoms[idx].z)
+    }
+
+    private func setAtomPos(_ idx: Int, _ p: Vec3) {
+        atoms[idx].x = p.x
+        atoms[idx].y = p.y
+        atoms[idx].z = p.z
+    }
+
+    private static func rodriguesRotate(point: Vec3, origin: Vec3, unitAxis k: Vec3, radians theta: Double) -> Vec3 {
+        let v = point - origin
+        let c = cos(theta)
+        let s = sin(theta)
+        let kCrossV = Vec3.cross(k, v)
+        let kDotV = Vec3.dot(k, v)
+        return origin + v * c + kCrossV * s + k * (kDotV * (1.0 - c))
+    }
+
+    private func connectedFragment(from seed: Int, blockingEdgeFrom anchor: Int) -> (atoms: Set<Int>, isRing: Bool) {
+        var adj: [[Int]] = Array(repeating: [], count: atoms.count)
+        for bond in bonds {
+            guard bond.i >= 0, bond.j >= 0, bond.i < atoms.count, bond.j < atoms.count else { continue }
+            if (bond.i == anchor && bond.j == seed) || (bond.i == seed && bond.j == anchor) {
+                continue
+            }
+            adj[bond.i].append(bond.j)
+            adj[bond.j].append(bond.i)
+        }
+        var visited: Set<Int> = [seed]
+        var queue: [Int] = [seed]
+        var head = 0
+        while head < queue.count {
+            let cur = queue[head]
+            head += 1
+            for nxt in adj[cur] {
+                if nxt == anchor {
+                    return ([seed], true)
+                }
+                if !visited.contains(nxt) {
+                    visited.insert(nxt)
+                    queue.append(nxt)
+                }
+            }
+        }
+        return (visited, false)
+    }
+
+    func isRingBond(_ a: Int, _ b: Int) -> Bool {
+        guard a >= 0, b >= 0, a < atoms.count, b < atoms.count, a != b else { return false }
+        return connectedFragment(from: b, blockingEdgeFrom: a).isRing
+    }
+
+    func areBonded(_ a: Int, _ b: Int) -> Bool {
+        let lo = min(a, b), hi = max(a, b)
+        return bonds.contains(where: { min($0.i, $0.j) == lo && max($0.i, $0.j) == hi })
+    }
+
+    func bondLength(_ i: Int, _ j: Int) -> Double? {
+        guard i >= 0, j >= 0, i < atoms.count, j < atoms.count, i != j else { return nil }
+        return (atomPos(j) - atomPos(i)).norm
+    }
+
+    func bondAngleDegrees(_ i: Int, _ j: Int, _ k: Int) -> Double? {
+        guard i >= 0, j >= 0, k >= 0, i < atoms.count, j < atoms.count, k < atoms.count else { return nil }
+        guard let u = (atomPos(i) - atomPos(j)).normalized(),
+              let v = (atomPos(k) - atomPos(j)).normalized() else { return nil }
+        let cosVal = max(-1.0, min(1.0, Vec3.dot(u, v)))
+        return acos(cosVal) * 180.0 / .pi
+    }
+
+    func dihedralAngleDegrees(_ i: Int, _ j: Int, _ k: Int, _ l: Int) -> Double? {
+        guard i >= 0, j >= 0, k >= 0, l >= 0,
+              i < atoms.count, j < atoms.count, k < atoms.count, l < atoms.count else { return nil }
+        let b1 = atomPos(j) - atomPos(i)
+        let b2 = atomPos(k) - atomPos(j)
+        let b3 = atomPos(l) - atomPos(k)
+        guard let b2u = b2.normalized() else { return nil }
+        let n1 = Vec3.cross(b1, b2)
+        let n2 = Vec3.cross(b2, b3)
+        guard n1.norm > 1e-8, n2.norm > 1e-8 else { return nil }
+        let m1 = Vec3.cross(n1, b2u)
+        let x = Vec3.dot(n1, n2)
+        let y = Vec3.dot(m1, n2)
+        // Right-hand IUPAC sign: positive rotation of D around (C - B) increases dihedral
+        return -atan2(y, x) * 180.0 / .pi
+    }
+
+    func setBondLength(_ targetLength: Double, atomA: Int, atomB: Int, recordUndo: Bool) {
+        guard atomA >= 0, atomB >= 0, atomA < atoms.count, atomB < atoms.count, atomA != atomB else { return }
+        let clamped = max(0.30, min(10.0, targetLength))
+        let diff = atomPos(atomB) - atomPos(atomA)
+        let cur = diff.norm
+        guard cur > 1e-8 else { return }
+        let dir = diff * (1.0 / cur)
+        let shift = dir * (clamped - cur)
+        if recordUndo { pushUndo() }
+        let (frag, _) = connectedFragment(from: atomB, blockingEdgeFrom: atomA)
+        for idx in frag {
+            setAtomPos(idx, atomPos(idx) + shift)
+        }
+        statusNote = nil
+    }
+
+    func setBondAngle(_ targetDegrees: Double, atomA: Int, atomB: Int, atomC: Int, recordUndo: Bool) {
+        guard let curDeg = bondAngleDegrees(atomA, atomB, atomC) else { return }
+        let clamped = max(5.0, min(179.9, targetDegrees))
+        let deltaRad = (clamped - curDeg) * .pi / 180.0
+        guard abs(deltaRad) > 1e-9 else { return }
+        let pA = atomPos(atomA)
+        let pB = atomPos(atomB)
+        let pC = atomPos(atomC)
+        let vBA = pA - pB
+        let vBC = pC - pB
+        let rawAxis = Vec3.cross(vBA, vBC)
+        let unitAxis: Vec3
+        if let u = rawAxis.normalized() {
+            unitAxis = u
+        } else {
+            // Collinear fallback (~0° or ~180°): pick a deterministic perpendicular axis
+            guard let bcU = vBC.normalized() else { return }
+            let ref = abs(bcU.z) < 0.85 ? Vec3(x: 0, y: 0, z: 1) : Vec3(x: 1, y: 0, z: 0)
+            guard let perp = Vec3.cross(bcU, ref).normalized() else { return }
+            unitAxis = perp
+        }
+        if recordUndo { pushUndo() }
+        let (frag, _) = connectedFragment(from: atomC, blockingEdgeFrom: atomB)
+        for idx in frag {
+            setAtomPos(idx, Self.rodriguesRotate(point: atomPos(idx), origin: pB, unitAxis: unitAxis, radians: deltaRad))
+        }
+        statusNote = nil
+    }
+
+    func setDihedralAngle(_ targetDegrees: Double, atomA: Int, atomB: Int, atomC: Int, atomD: Int, recordUndo: Bool) {
+        guard let curDeg = dihedralAngleDegrees(atomA, atomB, atomC, atomD) else { return }
+        let clamped = max(-180.0, min(180.0, targetDegrees))
+        var deltaDeg = clamped - curDeg
+        while deltaDeg > 180.0 { deltaDeg -= 360.0 }
+        while deltaDeg < -180.0 { deltaDeg += 360.0 }
+        let deltaRad = deltaDeg * .pi / 180.0
+        guard abs(deltaRad) > 1e-9 else { return }
+        let pB = atomPos(atomB)
+        let pC = atomPos(atomC)
+        guard let axis = (pC - pB).normalized() else { return }
+
+        // Prefer rotating the whole fragment on C's side of B–C (WebMO behavior);
+        // if B–C is in a ring or unbonded, rotate D's fragment around B–C.
+        let movingAtoms: Set<Int>
+        let (bcFrag, bcRing) = connectedFragment(from: atomC, blockingEdgeFrom: atomB)
+        if !bcRing && bcFrag.contains(atomD) {
+            movingAtoms = bcFrag
+        } else {
+            let (cdFrag, _) = connectedFragment(from: atomD, blockingEdgeFrom: atomC)
+            movingAtoms = cdFrag
+        }
+        if recordUndo { pushUndo() }
+        for idx in movingAtoms {
+            setAtomPos(idx, Self.rodriguesRotate(point: atomPos(idx), origin: pB, unitAxis: axis, radians: deltaRad))
+        }
+        statusNote = nil
+    }
+
+    @discardableResult
+    func rotateAroundBond(atomA: Int, atomB: Int, deltaDegrees: Double, rotateBSide: Bool, recordUndo: Bool) -> Bool {
+        guard atomA >= 0, atomB >= 0, atomA < atoms.count, atomB < atoms.count, atomA != atomB else { return false }
+        let anchor = rotateBSide ? atomA : atomB
+        let moving = rotateBSide ? atomB : atomA
+        let (frag, isRing) = connectedFragment(from: moving, blockingEdgeFrom: anchor)
+        if isRing {
+            statusNote = L("editor.adjust.ringBondWarning")
+            return false
+        }
+        let pAnchor = atomPos(anchor)
+        let pMoving = atomPos(moving)
+        guard let axis = (pMoving - pAnchor).normalized() else { return false }
+        let deltaRad = deltaDegrees * .pi / 180.0
+        guard abs(deltaRad) > 1e-9 else { return true }
+        if recordUndo { pushUndo() }
+        for idx in frag {
+            setAtomPos(idx, Self.rodriguesRotate(point: atomPos(idx), origin: pAnchor, unitAxis: axis, radians: deltaRad))
+        }
+        statusNote = nil
+        return true
+    }
+
     func applyCleanup(_ result: CleanupResult) {
         pushUndo()
         atoms = result.atoms
@@ -311,6 +576,12 @@ struct MoleculeEditorView: View {
 
     @State private var showPeriodicTable = false
     @State private var showChargeSheet = false
+    @State private var twoAtomModeIsRotate = true
+    @State private var rotateBSide = true
+    @State private var adjustInputText = ""
+    @State private var bondRotSliderDeg: Double = 0
+    @State private var lastAppliedBondRotDeg: Double = 0
+    @State private var sliderDidPushUndo = false
 
     private var activeElementInfo: Element? {
         model.elements.first(where: { $0.symbol == editor.activeElement })
@@ -339,6 +610,14 @@ struct MoleculeEditorView: View {
 
             // Quick selection / status strip below the canvas
             bottomStrip
+
+            // Inline WebMO-style geometry adjustment & direct bond rotation panel
+            if editor.selectedAtomIndices.count >= 2 {
+                geometryAdjustPanel
+            }
+        }
+        .onChange(of: editor.selectedAtomIndices) { _ in
+            refreshAdjustFields()
         }
         .sheet(isPresented: $showPeriodicTable) {
             PeriodicTablePickerSheet(
@@ -544,11 +823,16 @@ struct MoleculeEditorView: View {
                 elements: model.elements,
                 tool: editor.activeTool,
                 activeElement: editor.activeElement,
-                selectedAtomIndex: editor.selectedAtomIndex,
+                selectedAtomIndices: editor.selectedAtomIndices,
+                selectedBondIndex: editor.selectedBondIndex,
                 reframeToken: editor.reframeToken,
                 onTapEmpty: { x, y, z in
-                    editor.addAtom(symbol: editor.activeElement, x: x, y: y, z: z)
-                    syncEditorToModel()
+                    if editor.activeTool == .build {
+                        editor.addAtom(symbol: editor.activeElement, x: x, y: y, z: z)
+                        syncEditorToModel()
+                    } else if editor.activeTool == .select {
+                        editor.clearSelection()
+                    }
                 },
                 onTapAtom: { index in
                     if editor.activeTool == .build {
@@ -559,12 +843,20 @@ struct MoleculeEditorView: View {
                             editor.selectedAtomIndex = index
                         }
                     } else if editor.activeTool == .select {
-                        editor.selectedAtomIndex = (editor.selectedAtomIndex == index) ? nil : index
+                        editor.toggleSelectAtom(index)
+                        if editor.selectedAtomIndices.count == 2 {
+                            twoAtomModeIsRotate = false
+                        }
                     }
                 },
                 onTapBond: { bondIndex in
-                    editor.cycleBond(at: bondIndex)
-                    syncEditorToModel()
+                    if editor.activeTool == .select {
+                        editor.selectBond(bondIndex)
+                        twoAtomModeIsRotate = true
+                    } else {
+                        editor.cycleBond(at: bondIndex)
+                        syncEditorToModel()
+                    }
                 },
                 onDragAtomToAtom: { fromIndex, toIndex in
                     editor.addOrCycleBond(from: fromIndex, to: toIndex)
@@ -630,7 +922,28 @@ struct MoleculeEditorView: View {
 
     private var bottomStrip: some View {
         HStack(spacing: 8) {
-            if let idx = editor.selectedAtomIndex, idx < editor.atoms.count {
+            if editor.selectedAtomIndices.count >= 2 {
+                let sel = editor.selectedAtomIndices.filter { $0 < editor.atoms.count }
+                HStack(spacing: 6) {
+                    Image(systemName: sel.count == 2 && twoAtomModeIsRotate ? "arrow.triangle.2.circlepath" : "ruler")
+                        .font(.caption.bold())
+                        .foregroundColor(.accentColor)
+                    Text(selectionSummaryText(sel))
+                        .font(.caption.bold().monospacedDigit())
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    editor.clearSelection()
+                } label: {
+                    Text(L("editor.adjust.clearSelection"))
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+            } else if let idx = editor.selectedAtomIndex, idx < editor.atoms.count {
                 let atom = editor.atoms[idx]
                 HStack(spacing: 6) {
                     Circle()
@@ -694,6 +1007,329 @@ struct MoleculeEditorView: View {
         }
         .padding(.horizontal, 4)
         .frame(minHeight: 26)
+    }
+
+    private func atomTag(_ idx: Int) -> String {
+        guard idx >= 0 && idx < editor.atoms.count else { return "?" }
+        return "\(editor.atoms[idx].symbol)\(idx + 1)"
+    }
+
+    private func selectionSummaryText(_ sel: [Int]) -> String {
+        switch sel.count {
+        case 2:
+            if let d = editor.bondLength(sel[0], sel[1]) {
+                return String(format: "%@–%@: %.3f Å", atomTag(sel[0]), atomTag(sel[1]), d)
+            }
+            return "\(atomTag(sel[0]))–\(atomTag(sel[1]))"
+        case 3:
+            if let ang = editor.bondAngleDegrees(sel[0], sel[1], sel[2]) {
+                return String(format: "∠%@–%@–%@: %.2f°", atomTag(sel[0]), atomTag(sel[1]), atomTag(sel[2]), ang)
+            }
+            return "\(atomTag(sel[0]))–\(atomTag(sel[1]))–\(atomTag(sel[2]))"
+        case 4:
+            if let dih = editor.dihedralAngleDegrees(sel[0], sel[1], sel[2], sel[3]) {
+                return String(format: "%@–%@–%@–%@: %.2f°", atomTag(sel[0]), atomTag(sel[1]), atomTag(sel[2]), atomTag(sel[3]), dih)
+            }
+            return "\(atomTag(sel[0]))–\(atomTag(sel[1]))–\(atomTag(sel[2]))–\(atomTag(sel[3]))"
+        default:
+            return ""
+        }
+    }
+
+    private func refreshAdjustFields() {
+        let sel = editor.selectedAtomIndices.filter { $0 < editor.atoms.count }
+        bondRotSliderDeg = 0
+        lastAppliedBondRotDeg = 0
+        sliderDidPushUndo = false
+        switch sel.count {
+        case 2:
+            if twoAtomModeIsRotate {
+                adjustInputText = "0"
+            } else if let d = editor.bondLength(sel[0], sel[1]) {
+                adjustInputText = String(format: "%.3f", d)
+            }
+        case 3:
+            if let ang = editor.bondAngleDegrees(sel[0], sel[1], sel[2]) {
+                adjustInputText = String(format: "%.2f", ang)
+            }
+        case 4:
+            if let dih = editor.dihedralAngleDegrees(sel[0], sel[1], sel[2], sel[3]) {
+                adjustInputText = String(format: "%.2f", dih)
+            }
+        default:
+            adjustInputText = ""
+        }
+    }
+
+    private var geometryAdjustPanel: some View {
+        let sel = editor.selectedAtomIndices.filter { $0 < editor.atoms.count }
+        return VStack(alignment: .leading, spacing: 8) {
+            if sel.count == 2 {
+                twoAtomAdjustView(a: sel[0], b: sel[1])
+            } else if sel.count == 3 {
+                bondAngleAdjustView(a: sel[0], b: sel[1], c: sel[2])
+            } else if sel.count == 4 {
+                dihedralAdjustView(a: sel[0], b: sel[1], c: sel[2], d: sel[3])
+            }
+        }
+        .padding(10)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func twoAtomAdjustView(a: Int, b: Int) -> some View {
+        let isRing = editor.isRingBond(a, b)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("", selection: $twoAtomModeIsRotate) {
+                    Text(L("editor.adjust.bondLength")).tag(false)
+                    Text(L("editor.adjust.rotateBond")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 210)
+                .onChange(of: twoAtomModeIsRotate) { _ in
+                    refreshAdjustFields()
+                }
+                Spacer()
+                if twoAtomModeIsRotate && !isRing {
+                    Button {
+                        rotateBSide.toggle()
+                        bondRotSliderDeg = 0
+                        lastAppliedBondRotDeg = 0
+                    } label: {
+                        Label(L("editor.adjust.flipSide"), systemImage: "arrow.left.arrow.right")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if twoAtomModeIsRotate {
+                bondRotateAdjustView(a: a, b: b, isRing: isRing)
+            } else {
+                bondLengthAdjustView(a: a, b: b)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bondRotateAdjustView(a: Int, b: Int, isRing: Bool) -> some View {
+        if isRing {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundColor(.orange)
+                    .font(.caption)
+                Text(L("editor.adjust.ringNotice"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            let movingTag = rotateBSide ? atomTag(b) : atomTag(a)
+            let sliderBinding = Binding<Double>(
+                get: { bondRotSliderDeg },
+                set: { newVal in
+                    let delta = newVal - lastAppliedBondRotDeg
+                    bondRotSliderDeg = newVal
+                    lastAppliedBondRotDeg = newVal
+                    adjustInputText = String(format: "%.1f", newVal)
+                    let pushUndoNow = !sliderDidPushUndo
+                    sliderDidPushUndo = true
+                    editor.rotateAroundBond(atomA: a, atomB: b, deltaDegrees: delta, rotateBSide: rotateBSide, recordUndo: pushUndoNow)
+                    syncEditorToModel()
+                }
+            )
+            HStack(spacing: 8) {
+                Text(LF("editor.adjust.rotatingSide", movingTag))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(String(format: "%+.1f°", bondRotSliderDeg))
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundColor(.accentColor)
+                TextField("°", text: $adjustInputText)
+                    .keyboardType(.numbersAndPunctuation)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 68)
+                Button(L("editor.adjust.apply")) {
+                    if let deg = Double(adjustInputText.trimmingCharacters(in: .whitespaces)) {
+                        editor.rotateAroundBond(atomA: a, atomB: b, deltaDegrees: deg, rotateBSide: rotateBSide, recordUndo: true)
+                        syncEditorToModel()
+                        bondRotSliderDeg = 0
+                        lastAppliedBondRotDeg = 0
+                        adjustInputText = "0"
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            Slider(value: sliderBinding, in: -180...180, onEditingChanged: { editing in
+                if !editing { sliderDidPushUndo = false }
+            })
+            HStack(spacing: 6) {
+                ForEach([-60.0, -30.0, 30.0, 60.0, 90.0, 180.0], id: \.self) { step in
+                    Button(step > 0 ? "+\(Int(step))°" : "\(Int(step))°") {
+                        editor.rotateAroundBond(atomA: a, atomB: b, deltaDegrees: step, rotateBSide: rotateBSide, recordUndo: true)
+                        syncEditorToModel()
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func bondLengthAdjustView(a: Int, b: Int) -> some View {
+        let curLen = editor.bondLength(a, b) ?? 1.5
+        let sliderBinding = Binding<Double>(
+            get: { max(0.5, min(4.0, curLen)) },
+            set: { newVal in
+                let pushUndoNow = !sliderDidPushUndo
+                sliderDidPushUndo = true
+                editor.setBondLength(newVal, atomA: a, atomB: b, recordUndo: pushUndoNow)
+                adjustInputText = String(format: "%.3f", newVal)
+                syncEditorToModel()
+            }
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(L("editor.adjust.bondLength"))
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                TextField("Å", text: $adjustInputText)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 76)
+                Text("Å").font(.caption2).foregroundStyle(.secondary)
+                Button(L("editor.adjust.apply")) {
+                    if let val = Double(adjustInputText.trimmingCharacters(in: .whitespaces)) {
+                        editor.setBondLength(val, atomA: a, atomB: b, recordUndo: true)
+                        syncEditorToModel()
+                        refreshAdjustFields()
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            Slider(value: sliderBinding, in: 0.5...4.0, onEditingChanged: { editing in
+                if !editing { sliderDidPushUndo = false }
+            })
+        }
+    }
+
+    private func bondAngleAdjustView(a: Int, b: Int, c: Int) -> some View {
+        let curAng = editor.bondAngleDegrees(a, b, c) ?? 109.5
+        let sliderBinding = Binding<Double>(
+            get: { max(10.0, min(179.9, curAng)) },
+            set: { newVal in
+                let pushUndoNow = !sliderDidPushUndo
+                sliderDidPushUndo = true
+                editor.setBondAngle(newVal, atomA: a, atomB: b, atomC: c, recordUndo: pushUndoNow)
+                adjustInputText = String(format: "%.2f", newVal)
+                syncEditorToModel()
+            }
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(L("editor.adjust.bondAngle"))
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                TextField("°", text: $adjustInputText)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 76)
+                Text("°").font(.caption2).foregroundStyle(.secondary)
+                Button(L("editor.adjust.apply")) {
+                    if let val = Double(adjustInputText.trimmingCharacters(in: .whitespaces)) {
+                        editor.setBondAngle(val, atomA: a, atomB: b, atomC: c, recordUndo: true)
+                        syncEditorToModel()
+                        refreshAdjustFields()
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            Slider(value: sliderBinding, in: 10.0...179.9, onEditingChanged: { editing in
+                if !editing { sliderDidPushUndo = false }
+            })
+            HStack(spacing: 6) {
+                ForEach([60.0, 90.0, 109.5, 120.0, 180.0], id: \.self) { preset in
+                    Button(preset == 109.5 ? "109.5°" : "\(Int(preset))°") {
+                        editor.setBondAngle(preset == 180.0 ? 179.9 : preset, atomA: a, atomB: b, atomC: c, recordUndo: true)
+                        syncEditorToModel()
+                        refreshAdjustFields()
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func dihedralAdjustView(a: Int, b: Int, c: Int, d: Int) -> some View {
+        let curDih = editor.dihedralAngleDegrees(a, b, c, d) ?? 0.0
+        let sliderBinding = Binding<Double>(
+            get: { max(-180.0, min(180.0, curDih)) },
+            set: { newVal in
+                let pushUndoNow = !sliderDidPushUndo
+                sliderDidPushUndo = true
+                editor.setDihedralAngle(newVal, atomA: a, atomB: b, atomC: c, atomD: d, recordUndo: pushUndoNow)
+                adjustInputText = String(format: "%.2f", newVal)
+                syncEditorToModel()
+            }
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(L("editor.adjust.dihedral"))
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                TextField("°", text: $adjustInputText)
+                    .keyboardType(.numbersAndPunctuation)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 76)
+                Text("°").font(.caption2).foregroundStyle(.secondary)
+                Button(L("editor.adjust.apply")) {
+                    if let val = Double(adjustInputText.trimmingCharacters(in: .whitespaces)) {
+                        editor.setDihedralAngle(val, atomA: a, atomB: b, atomC: c, atomD: d, recordUndo: true)
+                        syncEditorToModel()
+                        refreshAdjustFields()
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            Slider(value: sliderBinding, in: -180.0...180.0, onEditingChanged: { editing in
+                if !editing { sliderDidPushUndo = false }
+            })
+            HStack(spacing: 6) {
+                ForEach([0.0, 60.0, 90.0, 120.0, 180.0], id: \.self) { preset in
+                    Button("\(Int(preset))°") {
+                        editor.setDihedralAngle(preset, atomA: a, atomB: b, atomC: c, atomD: d, recordUndo: true)
+                        syncEditorToModel()
+                        refreshAdjustFields()
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     private var modeHintText: String {
@@ -769,7 +1405,8 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
     let elements: [Element]
     let tool: MoleculeEditorTool
     let activeElement: String
-    let selectedAtomIndex: Int?
+    let selectedAtomIndices: [Int]
+    let selectedBondIndex: Int?
     let reframeToken: Int
 
     let onTapEmpty: (Double, Double, Double) -> Void
@@ -832,7 +1469,8 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             atoms: atoms,
             bonds: bonds,
             elements: elements,
-            selectedAtomIndex: selectedAtomIndex,
+            selectedAtomIndices: selectedAtomIndices,
+            selectedBondIndex: selectedBondIndex,
             reframeToken: reframeToken
         )
         SCNTransaction.flush()
@@ -915,13 +1553,14 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             atoms: [EditorAtom],
             bonds: [EditorBond],
             elements: [Element],
-            selectedAtomIndex: Int?,
+            selectedAtomIndices: [Int],
+            selectedBondIndex: Int?,
             reframeToken: Int
         ) {
-            let sig = Self.signature(atoms: atoms, bonds: bonds, selected: selectedAtomIndex)
+            let sig = Self.signature(atoms: atoms, bonds: bonds, selected: selectedAtomIndices, selectedBond: selectedBondIndex)
             if sig != lastSignature {
                 lastSignature = sig
-                rebuildScene(atoms: atoms, bonds: bonds, elements: elements, selected: selectedAtomIndex)
+                rebuildScene(atoms: atoms, bonds: bonds, elements: elements, selected: selectedAtomIndices, selectedBond: selectedBondIndex)
             }
             if !hasInitialCamera || reframeToken != lastReframeToken {
                 hasInitialCamera = true
@@ -961,7 +1600,8 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             atoms: [EditorAtom],
             bonds: [EditorBond],
             elements: [Element],
-            selected: Int?
+            selected: [Int],
+            selectedBond: Int?
         ) {
             contentNode.childNodes.forEach { $0.removeFromParentNode() }
 
@@ -979,7 +1619,7 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
                 let b = atoms[bond.j]
                 let pA = SCNVector3(Float(a.x), Float(a.y), Float(a.z))
                 let pB = SCNVector3(Float(b.x), Float(b.y), Float(b.z))
-                let node = Self.makeBondGroup(from: pA, to: pB, order: bond.order, bondIndex: bondIdx)
+                let node = Self.makeBondGroup(from: pA, to: pB, order: bond.order, bondIndex: bondIdx, isHighlighted: selectedBond == bondIdx)
                 contentNode.addChildNode(node)
             }
 
@@ -1004,8 +1644,8 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
                 node.name = "atom-\(idx)"
                 contentNode.addChildNode(node)
 
-                // Translucent selection halo (WebMO-style)
-                if selected == idx {
+                // Translucent selection halo (WebMO-style) + ordered index badge (1..4)
+                if let orderPos = selected.firstIndex(of: idx) {
                     let halo = SCNSphere(radius: CGFloat(r * 1.42))
                     halo.segmentCount = 28
                     let hMat = SCNMaterial()
@@ -1017,6 +1657,11 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
                     let haloNode = SCNNode(geometry: halo)
                     haloNode.name = "halo-\(idx)"
                     node.addChildNode(haloNode)
+
+                    if selected.count >= 2 {
+                        let orderBadge = Self.makeOrderBadge(orderNumber: orderPos + 1, atomRadius: Float(r))
+                        node.addChildNode(orderBadge)
+                    }
                 }
 
                 // 3D Formal charge badge (always faces camera)
@@ -1075,6 +1720,8 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             if parent.tool == .build {
                 let pt = unprojectToWorkPlane(point: loc, in: view, referenceWorldPoint: centroidWorldPoint())
                 parent.onTapEmpty(Double(pt.x), Double(pt.y), Double(pt.z))
+            } else if parent.tool == .select {
+                parent.onTapEmpty(0, 0, 0)
             }
         }
 
@@ -1397,7 +2044,7 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
 
         // MARK: - SceneKit Node Builders
 
-        private static func makeBondGroup(from a: SCNVector3, to b: SCNVector3, order: Int, bondIndex: Int) -> SCNNode {
+        private static func makeBondGroup(from a: SCNVector3, to b: SCNVector3, order: Int, bondIndex: Int, isHighlighted: Bool = false) -> SCNNode {
             let group = SCNNode()
             group.name = "bond-\(bondIndex)"
             let dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z
@@ -1424,7 +2071,8 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             }
 
             let mat = SCNMaterial()
-            mat.diffuse.contents = UIColor(white: 0.74, alpha: 1)
+            mat.diffuse.contents = isHighlighted ? UIColor(red: 0.20, green: 0.85, blue: 1.0, alpha: 1.0) : UIColor(white: 0.74, alpha: 1)
+            mat.emission.contents = isHighlighted ? UIColor(red: 0.05, green: 0.35, blue: 0.55, alpha: 1.0) : UIColor.black
             mat.specular.contents = UIColor(white: 0.55, alpha: 1)
             mat.shininess = 0.25
             mat.lightingModel = .blinn
@@ -1496,8 +2144,46 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             return node
         }
 
-        private static func signature(atoms: [EditorAtom], bonds: [EditorBond], selected: Int?) -> String {
-            var parts: [String] = ["s=\(selected ?? -1)", "a=\(atoms.count)", "b=\(bonds.count)"]
+        private static func makeOrderBadge(orderNumber: Int, atomRadius: Float) -> SCNNode {
+            let label = "\(orderNumber)"
+            let size = CGSize(width: 64, height: 64)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let img = renderer.image { _ in
+                let rect = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+                UIColor(red: 0.05, green: 0.62, blue: 0.88, alpha: 0.95).setFill()
+                UIBezierPath(ovalIn: rect).fill()
+                UIColor.white.setStroke()
+                let border = UIBezierPath(ovalIn: rect)
+                border.lineWidth = 3
+                border.stroke()
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 34, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                let str = NSAttributedString(string: label, attributes: attrs)
+                let strSize = str.size()
+                str.draw(at: CGPoint(x: (size.width - strSize.width) / 2,
+                                     y: (size.height - strSize.height) / 2))
+            }
+            let plane = SCNPlane(width: 0.36, height: 0.36)
+            let mat = SCNMaterial()
+            mat.diffuse.contents = img
+            mat.lightingModel = .constant
+            mat.isDoubleSided = true
+            mat.writesToDepthBuffer = false
+            plane.materials = [mat]
+            let node = SCNNode(geometry: plane)
+            node.position = SCNVector3(-atomRadius * 0.95, atomRadius * 0.95, atomRadius * 0.45)
+            node.renderingOrder = 22
+            let billboard = SCNBillboardConstraint()
+            billboard.freeAxes = .all
+            node.constraints = [billboard]
+            return node
+        }
+
+        private static func signature(atoms: [EditorAtom], bonds: [EditorBond], selected: [Int], selectedBond: Int?) -> String {
+            let selStr = selected.map(String.init).joined(separator: ",")
+            var parts: [String] = ["s=\(selStr)", "sb=\(selectedBond ?? -1)", "a=\(atoms.count)", "b=\(bonds.count)"]
             for a in atoms {
                 parts.append(String(format: "%@:%.3f,%.3f,%.3f:%d", a.symbol, a.x, a.y, a.z, a.formalCharge))
             }

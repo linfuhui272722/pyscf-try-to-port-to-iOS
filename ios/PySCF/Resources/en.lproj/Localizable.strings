@@ -333,7 +333,7 @@
 "editor.tool.cleanup" = "Clean";
 "editor.emptyHint" = "Tap to place an atom, or drag between atoms to bond";
 "editor.hint.build" = "Tap space to place atom · Drag atom→atom to bond (1/2/3) · Drag to space for bonded atom";
-"editor.hint.select" = "Tap atom to select/charge/delete · Drag atom to move · Tap bond to cycle order";
+"editor.hint.select" = "Tap 1–4 atoms to measure/edit length, angle, or dihedral · Tap bond to rotate · Drag atom to move";
 "editor.hint.rotate" = "Drag to rotate in 3D · Pinch to zoom";
 "editor.totalCharge" = "Total charge %@";
 "editor.cleanup.addedH" = "Cleaned (+%d H)";
@@ -419,3 +419,14 @@
 "results.ir.badgeFast" = "Mode: Fast (level-1 DFT grid, CPHF 1e-6)";
 "results.ir.badgePrecise" = "Mode: Precise (full DFT grid, CPHF 1e-9)";
 "results.export.gaussian" = "Export .txt";
+
+"editor.adjust.bondLength" = "Bond Length";
+"editor.adjust.bondAngle" = "Bond Angle";
+"editor.adjust.dihedral" = "Dihedral";
+"editor.adjust.rotateBond" = "Rotate Bond";
+"editor.adjust.apply" = "Apply";
+"editor.adjust.clearSelection" = "Clear";
+"editor.adjust.flipSide" = "Flip Side";
+"editor.adjust.rotatingSide" = "Rotating %@ side";
+"editor.adjust.ringBondWarning" = "Bond is inside a ring and cannot rotate freely";
+"editor.adjust.ringNotice" = "Ring bond: cannot freely rotate without breaking ring";
