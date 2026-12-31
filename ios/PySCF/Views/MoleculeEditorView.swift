@@ -9,6 +9,7 @@
 import SwiftUI
 import SceneKit
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 // MARK: - Editor data model
 
@@ -744,6 +745,24 @@ struct MoleculeEditorView: View {
 
 // MARK: - Interactive SceneKit Canvas
 
+/// Captures the exact touch-down coordinate before UIKit's pan movement hysteresis
+/// shifts `gesture.location(in:)`, so fast bond drags starting on small atoms never miss.
+fileprivate final class InitialTouchPanGestureRecognizer: UIPanGestureRecognizer {
+    private(set) var initialTouchLocation: CGPoint?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first, let view = self.view {
+            initialTouchLocation = touch.location(in: view)
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func reset() {
+        initialTouchLocation = nil
+        super.reset()
+    }
+}
+
 struct MoleculeEditorCanvas: UIViewRepresentable {
     let atoms: [EditorAtom]
     let bonds: [EditorBond]
@@ -780,8 +799,11 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
         context.coordinator.installRig(in: view)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        let pan = InitialTouchPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        pan.delegate = context.coordinator
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
 
         view.addGestureRecognizer(tap)
@@ -819,11 +841,11 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
 
     // MARK: - SceneKit Coordinator
 
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: MoleculeEditorCanvas
         weak var scnView: SCNView?
         weak var tapRecognizer: UITapGestureRecognizer?
-        weak var panRecognizer: UIPanGestureRecognizer?
+        fileprivate weak var panRecognizer: InitialTouchPanGestureRecognizer?
         weak var pinchRecognizer: UIPinchGestureRecognizer?
 
         private let contentNode = SCNNode()
@@ -836,6 +858,7 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
 
         // Drag state
         private var dragStartAtomIndex: Int? = nil
+        private var dragStartPoint: CGPoint? = nil
         private var dragMovedEnough = false
         private var moveDidRecordUndo = false
 
@@ -1004,13 +1027,43 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             }
         }
 
+        // MARK: - UIGestureRecognizerDelegate
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === panRecognizer,
+                  let pan = panRecognizer,
+                  let view = scnView else {
+                return true
+            }
+            guard parent.tool == .build || parent.tool == .select else {
+                return false
+            }
+            // Only claim the pan gesture when the touch starts on or near an atom (generous 48 pt radius).
+            // This prevents the outer ScrollView from stealing vertical bond drags while still allowing
+            // scrolling when dragging on empty canvas background.
+            let startLoc = pan.initialTouchLocation ?? pan.location(in: view)
+            let curLoc = pan.location(in: view)
+            return hitTestAtom(at: startLoc, in: view, maxRadius: 48.0) != nil
+                || hitTestAtom(at: curLoc, in: view, maxRadius: 48.0) != nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if gestureRecognizer === panRecognizer {
+                return false
+            }
+            return false
+        }
+
         // MARK: - Gesture Handlers
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = scnView else { return }
             let loc = gesture.location(in: view)
 
-            if let hitAtom = hitTestAtom(at: loc, in: view) {
+            if let hitAtom = hitTestAtom(at: loc, in: view, maxRadius: 32.0) {
                 parent.onTapAtom(hitAtom)
                 return
             }
@@ -1033,12 +1086,43 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             case .began:
                 dragMovedEnough = false
                 moveDidRecordUndo = false
-                dragStartAtomIndex = hitTestAtom(at: loc, in: view)
+                let startLoc = (gesture as? InitialTouchPanGestureRecognizer)?.initialTouchLocation ?? loc
+                dragStartPoint = startLoc
+                dragStartAtomIndex = hitTestAtom(at: startLoc, in: view, maxRadius: 48.0)
+                    ?? hitTestAtom(at: loc, in: view, maxRadius: 48.0)
+
+                if let startIdx = dragStartAtomIndex, startIdx < parent.atoms.count, parent.tool == .build {
+                    if hypot(loc.x - startLoc.x, loc.y - startLoc.y) > 6 {
+                        dragMovedEnough = true
+                    }
+                    let startAtom = parent.atoms[startIdx]
+                    let startPos = SCNVector3(Float(startAtom.x), Float(startAtom.y), Float(startAtom.z))
+                    let hoverIdx = hitTestAtom(at: loc, in: view, maxRadius: 48.0, excluding: startIdx)
+                    let targetPos: SCNVector3
+                    let snapRadius: Float?
+                    if let h = hoverIdx, h < parent.atoms.count {
+                        let ha = parent.atoms[h]
+                        targetPos = SCNVector3(Float(ha.x), Float(ha.y), Float(ha.z))
+                        snapRadius = visualAtomRadius(for: ha.symbol)
+                    } else {
+                        targetPos = unprojectToWorkPlane(point: loc, in: view, referenceWorldPoint: startPos)
+                        snapRadius = nil
+                    }
+                    updatePreviewBond(
+                        from: startPos,
+                        to: targetPos,
+                        startRadius: visualAtomRadius(for: startAtom.symbol),
+                        snappedTargetRadius: snapRadius
+                    )
+                    SCNTransaction.flush()
+                    view.setNeedsDisplay()
+                }
 
             case .changed:
                 guard let startIdx = dragStartAtomIndex, startIdx < parent.atoms.count else { return }
+                let origin = dragStartPoint ?? loc
                 let translation = gesture.translation(in: view)
-                if hypot(translation.x, translation.y) > 8 {
+                if hypot(loc.x - origin.x, loc.y - origin.y) > 6 || hypot(translation.x, translation.y) > 6 {
                     dragMovedEnough = true
                 }
                 guard dragMovedEnough else { return }
@@ -1047,15 +1131,24 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
                 let startPos = SCNVector3(Float(startAtom.x), Float(startAtom.y), Float(startAtom.z))
 
                 if parent.tool == .build {
-                    // Show live rubber-band bond preview
+                    // Show live rubber-band bond preview with magnetic target snapping
+                    let hoverIdx = hitTestAtom(at: loc, in: view, maxRadius: 48.0, excluding: startIdx)
                     let targetPos: SCNVector3
-                    if let hoverIdx = hitTestAtom(at: loc, in: view), hoverIdx != startIdx, hoverIdx < parent.atoms.count {
-                        let ha = parent.atoms[hoverIdx]
+                    let snapRadius: Float?
+                    if let h = hoverIdx, h < parent.atoms.count {
+                        let ha = parent.atoms[h]
                         targetPos = SCNVector3(Float(ha.x), Float(ha.y), Float(ha.z))
+                        snapRadius = visualAtomRadius(for: ha.symbol)
                     } else {
                         targetPos = unprojectToWorkPlane(point: loc, in: view, referenceWorldPoint: startPos)
+                        snapRadius = nil
                     }
-                    updatePreviewBond(from: startPos, to: targetPos)
+                    updatePreviewBond(
+                        from: startPos,
+                        to: targetPos,
+                        startRadius: visualAtomRadius(for: startAtom.symbol),
+                        snappedTargetRadius: snapRadius
+                    )
                     SCNTransaction.flush()
                     view.setNeedsDisplay()
                 } else if parent.tool == .select {
@@ -1069,6 +1162,7 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
                 clearPreviewBond()
                 defer {
                     dragStartAtomIndex = nil
+                    dragStartPoint = nil
                     dragMovedEnough = false
                     moveDidRecordUndo = false
                 }
@@ -1077,7 +1171,7 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
                     return
                 }
                 if parent.tool == .build {
-                    if let endIdx = hitTestAtom(at: loc, in: view), endIdx != startIdx {
+                    if let endIdx = hitTestAtom(at: loc, in: view, maxRadius: 48.0, excluding: startIdx) {
                         parent.onDragAtomToAtom(startIdx, endIdx)
                     } else {
                         let startAtom = parent.atoms[startIdx]
@@ -1094,6 +1188,7 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             case .cancelled, .failed:
                 clearPreviewBond()
                 dragStartAtomIndex = nil
+                dragStartPoint = nil
                 dragMovedEnough = false
                 moveDidRecordUndo = false
                 view.setNeedsDisplay()
@@ -1126,7 +1221,19 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
 
         // MARK: - Hit Testing & Unprojection
 
-        private func hitTestAtom(at point: CGPoint, in view: SCNView) -> Int? {
+        private func visualAtomRadius(for symbol: String) -> Float {
+            let cov = parent.elements.first(where: { $0.symbol == symbol })?.covalentRadius ?? 0.76
+            let r = min(max(cov * MoleculeLayout.atomRadiusScale, MoleculeLayout.minimumAtomRadius),
+                        MoleculeLayout.maximumAtomRadius)
+            return Float(r)
+        }
+
+        private func hitTestAtom(
+            at point: CGPoint,
+            in view: SCNView,
+            maxRadius: CGFloat = 32.0,
+            excluding excludedIndex: Int? = nil
+        ) -> Int? {
             let hits = view.hitTest(point, options: [
                 .rootNode: contentNode,
                 .searchMode: SCNHitTestSearchMode.all.rawValue,
@@ -1134,19 +1241,26 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             ])
             for hit in hits {
                 if let name = hit.node.name, name.hasPrefix("atom-"),
-                   let idx = Int(name.dropFirst("atom-".count)) {
+                   let idx = Int(name.dropFirst("atom-".count)),
+                   idx != excludedIndex {
                     return idx
                 }
             }
-            // Friendly touch-radius fallback (~26 pt) for iPad finger tapping on small H atoms
+            // Generous 2D screen-space fallback for iPad finger tapping & bond dragging
             var bestIdx: Int? = nil
-            var bestDist: CGFloat = 26.0
+            var bestScore: CGFloat = .greatestFiniteMagnitude
             for (idx, atom) in parent.atoms.enumerated() {
+                if idx == excludedIndex { continue }
                 let proj = view.projectPoint(SCNVector3(Float(atom.x), Float(atom.y), Float(atom.z)))
+                if proj.z < 0 || proj.z > 1 { continue }
                 let d = hypot(CGFloat(proj.x) - point.x, CGFloat(proj.y) - point.y)
-                if d < bestDist {
-                    bestDist = d
-                    bestIdx = idx
+                if d < maxRadius {
+                    // Slight preference for foreground atom when two atoms overlap in projection
+                    let score = d + CGFloat(proj.z) * 4.0
+                    if score < bestScore {
+                        bestScore = score
+                        bestIdx = idx
+                    }
                 }
             }
             return bestIdx
@@ -1167,7 +1281,39 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
                     current = n.parent
                 }
             }
-            return nil
+            // 2D point-to-segment fallback (~22 pt) so tapping thin bond cylinders works reliably
+            var bestIdx: Int? = nil
+            var bestDist: CGFloat = 22.0
+            for (idx, bond) in parent.bonds.enumerated() {
+                guard bond.i >= 0, bond.j >= 0,
+                      bond.i < parent.atoms.count, bond.j < parent.atoms.count else { continue }
+                let a = parent.atoms[bond.i]
+                let b = parent.atoms[bond.j]
+                let pA = view.projectPoint(SCNVector3(Float(a.x), Float(a.y), Float(a.z)))
+                let pB = view.projectPoint(SCNVector3(Float(b.x), Float(b.y), Float(b.z)))
+                if pA.z < 0 || pA.z > 1 || pB.z < 0 || pB.z > 1 { continue }
+                let d = Self.distancePointToSegment(
+                    point,
+                    CGPoint(x: CGFloat(pA.x), y: CGFloat(pA.y)),
+                    CGPoint(x: CGFloat(pB.x), y: CGFloat(pB.y))
+                )
+                if d < bestDist {
+                    bestDist = d
+                    bestIdx = idx
+                }
+            }
+            return bestIdx
+        }
+
+        private static func distancePointToSegment(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let lenSq = dx * dx + dy * dy
+            guard lenSq > 1e-4 else { return hypot(p.x - a.x, p.y - a.y) }
+            let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+            let projX = a.x + t * dx
+            let projY = a.y + t * dy
+            return hypot(p.x - projX, p.y - projY)
         }
 
         private func centroidWorldPoint() -> SCNVector3 {
@@ -1189,25 +1335,60 @@ struct MoleculeEditorCanvas: UIViewRepresentable {
             return view.unprojectPoint(screenPt)
         }
 
-        private func updatePreviewBond(from a: SCNVector3, to b: SCNVector3) {
+        private func updatePreviewBond(
+            from a: SCNVector3,
+            to b: SCNVector3,
+            startRadius: Float,
+            snappedTargetRadius: Float?
+        ) {
             previewNode.childNodes.forEach { $0.removeFromParentNode() }
+
+            // Source atom grab indicator
+            let startHalo = SCNSphere(radius: CGFloat(startRadius * 1.38))
+            startHalo.segmentCount = 24
+            let sMat = SCNMaterial()
+            sMat.diffuse.contents = UIColor.systemCyan
+            sMat.transparency = 0.28
+            sMat.lightingModel = .constant
+            sMat.writesToDepthBuffer = false
+            startHalo.materials = [sMat]
+            let sNode = SCNNode(geometry: startHalo)
+            sNode.position = a
+            previewNode.addChildNode(sNode)
+
             let dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z
             let len = sqrt(dx * dx + dy * dy + dz * dz)
-            guard len > 0.05 else { return }
+            if len > 0.05 {
+                let isSnapped = (snappedTargetRadius != nil)
+                let cyl = SCNCylinder(radius: isSnapped ? 0.08 : 0.065, height: CGFloat(len))
+                cyl.radialSegmentCount = 16
+                let mat = SCNMaterial()
+                mat.diffuse.contents = isSnapped ? UIColor.systemGreen : UIColor.systemCyan
+                mat.transparency = isSnapped ? 0.90 : 0.78
+                mat.lightingModel = .constant
+                cyl.materials = [mat]
 
-            let cyl = SCNCylinder(radius: 0.06, height: CGFloat(len))
-            cyl.radialSegmentCount = 16
-            let mat = SCNMaterial()
-            mat.diffuse.contents = UIColor.systemCyan
-            mat.transparency = 0.78
-            mat.lightingModel = .constant
-            cyl.materials = [mat]
+                let node = SCNNode(geometry: cyl)
+                node.position = SCNVector3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+                node.orientation = Self.orientation(from: SCNVector3(0, 1, 0),
+                                                    to: Self.normalize(SCNVector3(dx, dy, dz)))
+                previewNode.addChildNode(node)
+            }
 
-            let node = SCNNode(geometry: cyl)
-            node.position = SCNVector3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
-            node.orientation = Self.orientation(from: SCNVector3(0, 1, 0),
-                                                to: Self.normalize(SCNVector3(dx, dy, dz)))
-            previewNode.addChildNode(node)
+            // Target atom snap halo (bright green lock-on feedback)
+            if let targetR = snappedTargetRadius {
+                let halo = SCNSphere(radius: CGFloat(targetR * 1.55))
+                halo.segmentCount = 24
+                let hMat = SCNMaterial()
+                hMat.diffuse.contents = UIColor.systemGreen
+                hMat.transparency = 0.36
+                hMat.lightingModel = .constant
+                hMat.writesToDepthBuffer = false
+                halo.materials = [hMat]
+                let hNode = SCNNode(geometry: halo)
+                hNode.position = b
+                previewNode.addChildNode(hNode)
+            }
         }
 
         private func clearPreviewBond() {
