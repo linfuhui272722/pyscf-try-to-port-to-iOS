@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import time
 from typing import Any
 
@@ -478,6 +480,32 @@ def _classify_ir_mode(
     }
 
 
+def write_progress(
+    path: str | None,
+    stage: str,
+    fraction: float,
+    detail_en: str,
+    detail_zh: str,
+) -> None:
+    """Atomically write a small JSON progress snapshot for the iOS UI poller."""
+    if not path:
+        return
+    try:
+        payload = {
+            "stage": stage,
+            "fraction": max(0.0, min(1.0, float(fraction))),
+            "detailEn": detail_en,
+            "detailZh": detail_zh,
+            "timestamp": time.time(),
+        }
+        tmp_path = f"{path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp_path, path)
+    except Exception:
+        pass
+
+
 def run_ir(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run first-principles harmonic IR frequency & intensity analysis."""
     from pyscf.hessian import thermo
@@ -487,27 +515,118 @@ def run_ir(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = None
     if mol.natm < 2:
         raise ValueError("IR spectroscopy requires at least 2 atoms.")
 
-    # Analytical Hessian + CPHF first-order MO response
-    hobj = mf.Hessian()
-    hobj.verbose = 0
-    if hasattr(hobj, "conv_tol"):
-        hobj.conv_tol = 1e-9
+    p = params or {}
+    quality_raw = str(p.get("irQuality", "fast")).strip().lower()
+    is_fast = quality_raw != "precise"
+    ir_quality = "fast" if is_fast else "precise"
+    progress_file = p.get("progressFile")
+    n_coords = 3 * mol.natm
 
-    # Capture mo1 inside hobj.kernel() so CPHF is solved only once (2x faster on iPad)
-    captured_mo1: list[Any] = []
-    orig_solve_mo1 = hobj.solve_mo1
-    def _capturing_solve_mo1(*args, **kwargs):
-        res = orig_solve_mo1(*args, **kwargs)
-        captured_mo1.append(res[0])
-        return res
-    hobj.solve_mo1 = _capturing_solve_mo1
-    hess = hobj.kernel(mo_energy=mf.mo_energy, mo_coeff=mf.mo_coeff, mo_occ=mf.mo_occ)
-    if captured_mo1:
-        mo1 = captured_mo1[0]
-    else:
-        h1ao = hobj.make_h1(mf.mo_coeff, mf.mo_occ)
-        mo1, _ = orig_solve_mo1(mf.mo_energy, mf.mo_coeff, mf.mo_occ, h1ao)
+    # Optionally use a lighter DFT integration grid (level=1) during Hessian in
+    # fast mode (~1.8x speedup on DFT with ~1-5 cm^-1 typical shift), restoring
+    # mf.grids cleanly in finally so the cached SCF wavefunction is untouched.
+    orig_grids = None
+    swapped_grids = False
+    if is_fast and hasattr(mf, "grids") and mf.grids is not None:
+        cur_level = getattr(mf.grids, "level", 3)
+        if isinstance(cur_level, int) and cur_level > 1:
+            from pyscf import dft as _dft
+            write_progress(
+                progress_file,
+                stage="grid",
+                fraction=0.11,
+                detail_en="Building fast DFT grid (level 1)...",
+                detail_zh="正在构建快速 DFT 积分网格（level 1）...",
+            )
+            g_fast = _dft.gen_grid.Grids(mol)
+            g_fast.level = 1
+            g_fast.build(with_non0tab=True)
+            orig_grids = mf.grids
+            mf.grids = g_fast
+            swapped_grids = True
 
+    try:
+        # Analytical Hessian + CPHF first-order MO response
+        hobj = mf.Hessian()
+        hobj.verbose = 0
+        if hasattr(hobj, "conv_tol"):
+            hobj.conv_tol = 1e-6 if is_fast else 1e-9
+
+        # Wrap Hessian stages to capture mo1 (single CPHF solve) and report
+        # real-time progress to the UI.
+        captured_mo1: list[Any] = []
+        orig_make_h1 = hobj.make_h1
+        orig_solve_mo1 = hobj.solve_mo1
+        orig_partial_hess = hobj.partial_hess_elec
+
+        def _tracked_partial_hess(*args, **kwargs):
+            write_progress(
+                progress_file,
+                stage="hess_elec",
+                fraction=0.16,
+                detail_en="Evaluating 2nd-order electronic integrals & XC grid...",
+                detail_zh="正在计算二阶电子积分与 DFT 网格导数...",
+            )
+            res = orig_partial_hess(*args, **kwargs)
+            write_progress(
+                progress_file,
+                stage="hess_elec_done",
+                fraction=0.54,
+                detail_en="2nd-order integrals done; preparing Fock derivatives...",
+                detail_zh="二阶积分已完成，准备构建一阶 Fock 导数...",
+            )
+            return res
+
+        def _tracked_make_h1(*args, **kwargs):
+            write_progress(
+                progress_file,
+                stage="h1",
+                fraction=0.56,
+                detail_en=f"Building {n_coords} first-order Fock derivatives...",
+                detail_zh=f"正在构建 {n_coords} 个坐标的一阶 Fock 导数...",
+            )
+            return orig_make_h1(*args, **kwargs)
+
+        def _tracked_solve_mo1(*args, **kwargs):
+            write_progress(
+                progress_file,
+                stage="cphf",
+                fraction=0.64,
+                detail_en=f"Solving {n_coords} coupled-perturbed (CPHF) equations...",
+                detail_zh=f"正在求解 {n_coords} 个 CPHF 耦合微扰方程...",
+            )
+            res = orig_solve_mo1(*args, **kwargs)
+            captured_mo1.append(res[0])
+            write_progress(
+                progress_file,
+                stage="cphf_done",
+                fraction=0.88,
+                detail_en="CPHF converged; finalizing Hessian...",
+                detail_zh="CPHF 已收敛，正在完成 Hessian 组装...",
+            )
+            return res
+
+        hobj.make_h1 = _tracked_make_h1
+        hobj.solve_mo1 = _tracked_solve_mo1
+        hobj.partial_hess_elec = _tracked_partial_hess
+
+        hess = hobj.kernel(mo_energy=mf.mo_energy, mo_coeff=mf.mo_coeff, mo_occ=mf.mo_occ)
+        if captured_mo1:
+            mo1 = captured_mo1[0]
+        else:
+            h1ao = orig_make_h1(mf.mo_coeff, mf.mo_occ)
+            mo1, _ = orig_solve_mo1(mf.mo_energy, mf.mo_coeff, mf.mo_occ, h1ao)
+    finally:
+        if swapped_grids:
+            mf.grids = orig_grids
+
+    write_progress(
+        progress_file,
+        stage="dipole",
+        fraction=0.90,
+        detail_en="Computing analytical dipole derivatives & IR spectrum...",
+        detail_zh="正在计算解析偶极导数与红外吸收谱...",
+    )
     harm = thermo.harmonic_analysis(mol, hess, exclude_trans=True, exclude_rot=True, imaginary_freq=True)
     raw_freqs = harm["freq_wavenumber"]
     norm_modes = harm["norm_mode"]  # shape (n_modes, natm, 3)
@@ -596,7 +715,15 @@ def run_ir(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = None
     zpe_ha = 0.5 * sum(m["frequencyCm1"] for m in modes if m["frequencyCm1"] > 0) * 4.5563352529e-6
 
     wall_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    write_progress(
+        progress_file,
+        stage="done",
+        fraction=1.0,
+        detail_en="IR calculation complete",
+        detail_zh="红外光谱计算完成",
+    )
     return {
+        "irQuality": ir_quality,
         "modes": modes,
         "imaginaryCount": imaginary_count,
         "zpeHa": round(zpe_ha, 6),

@@ -18,6 +18,7 @@ from . import spectroscopy as spectroscopy_module
 import contextlib
 import importlib
 import io
+from collections import OrderedDict
 import os
 import sys
 import time
@@ -1161,7 +1162,45 @@ def _electronic_structure(mf, atoms, include, localization: str | None = None,
     return result
 
 
-def _run_mean_field(params: dict, dm0=None):
+# Small LRU cache of converged mean-field objects so follow-up analyses
+# (IR, NMR, EzReson, orbitals, density, E(2)) reuse the SCF wavefunction
+# without re-running SCF. Capped at 2 entries to keep iOS memory bounded.
+_MF_CACHE: OrderedDict[tuple, tuple] = OrderedDict()
+_MF_CACHE_MAX = 2
+
+
+def _mf_cache_key(params: dict, atoms: list[dict], method: str, xc: str, basis: str, periodic_run: bool) -> tuple:
+    atom_key = tuple(
+        (str(a["element"]), round(float(a["xyz"][0]), 8), round(float(a["xyz"][1]), 8), round(float(a["xyz"][2]), 8))
+        for a in atoms
+    )
+    sol_key = (None, None) if periodic_run else _resolve_solvent(params)
+    lat_key = None
+    kmesh_key = None
+    if periodic_run:
+        lat = params.get("lattice")
+        if lat is not None:
+            lat_key = tuple(tuple(round(float(v), 8) for v in row) for row in lat)
+        kmesh_key = tuple(periodic.kmesh_from_params(params))
+    return (
+        method,
+        xc.lower(),
+        basis.lower(),
+        int(params.get("charge", 0)),
+        int(params.get("spin", 0)),
+        str(params.get("unit", "Angstrom")).lower(),
+        atom_key,
+        periodic_run,
+        lat_key,
+        kmesh_key,
+        sol_key,
+        params.get("gridLevel"),
+        params.get("maxCycle"),
+        params.get("convTol"),
+    )
+
+
+def _run_mean_field(params: dict, dm0=None, use_cache: bool = True):
     """Build the molecule and converge the requested mean field.
 
     Returns ``(mf, atoms, basis, method, log)``.  Shared by ``run_scf`` and the
@@ -1197,6 +1236,23 @@ def _run_mean_field(params: dict, dm0=None):
         mol = _build_mol(atoms, basis, int(params.get("charge", 0)),
                          int(params.get("spin", 0)), params.get("unit", "Angstrom"))
 
+    cache_key = None
+    if use_cache and dm0 is None:
+        cache_key = _mf_cache_key(params, atoms, method, xc, basis, periodic_run)
+        cached = _MF_CACHE.get(cache_key)
+        if cached is not None:
+            _MF_CACHE.move_to_end(cache_key)
+            c_mf, c_atoms, c_basis, c_method, c_log = cached
+            try:
+                setattr(c_mf, "_pyscf_mobile_cache_hit", True)
+            except Exception:
+                pass
+            get_logger().write(
+                f"scf: cache hit {c_method}/{c_basis} natm={len(c_atoms)} E={c_mf.e_tot:.10f}",
+                tag="scf",
+            )
+            return c_mf, c_atoms, c_basis, c_method, c_log
+
     buf = io.StringIO()
     # The SCF is the longest single call in the app and the one most likely to
     # be running when the process dies, so it is bracketed in the log.  Written
@@ -1221,7 +1277,17 @@ def _run_mean_field(params: dict, dm0=None):
         f"converged={mf.converged}; {crash_probe()}",
         tag="scf",
     )
-    return mf, atoms, basis, method, buf.getvalue()
+    log_text = buf.getvalue()
+    try:
+        setattr(mf, "_pyscf_mobile_cache_hit", False)
+    except Exception:
+        pass
+    if cache_key is not None and getattr(mf, "converged", False):
+        _MF_CACHE[cache_key] = (mf, atoms, basis, method, log_text)
+        _MF_CACHE.move_to_end(cache_key)
+        while len(_MF_CACHE) > _MF_CACHE_MAX:
+            _MF_CACHE.popitem(last=False)
+    return mf, atoms, basis, method, log_text
 
 
 def _cell_basis(params: dict) -> str:
@@ -1766,12 +1832,36 @@ def run_ir(params: dict) -> dict:
             "IR vibrational spectroscopy is defined for finite molecules; "
             "it is not computed for a periodic cell"
         )
+    progress_file = params.get("progressFile")
+    spectroscopy_module.write_progress(
+        progress_file,
+        stage="scf",
+        fraction=0.04,
+        detail_en="Checking cached SCF wavefunction...",
+        detail_zh="正在检查已收敛的 SCF 波函数...",
+    )
     mf, atoms, basis, method, _log = _run_mean_field(params)
     if _is_periodic(mf):
         raise ValueError(
             "IR vibrational spectroscopy is defined for finite molecules; "
             "it is not computed for a periodic cell"
         )
+    cache_hit = bool(getattr(mf, "_pyscf_mobile_cache_hit", False))
+    spectroscopy_module.write_progress(
+        progress_file,
+        stage="scf_done",
+        fraction=0.10,
+        detail_en=(
+            "Reused converged SCF wavefunction"
+            if cache_hit
+            else "SCF converged; preparing Hessian"
+        ),
+        detail_zh=(
+            "已复用缓存的 SCF 波函数，准备 Hessian"
+            if cache_hit
+            else "SCF 已收敛，正在准备解析 Hessian"
+        ),
+    )
     analysis = spectroscopy_module.run_ir(mf, atoms, params)
     wall_ms = (time.perf_counter() - start) * 1000.0
     return {
@@ -1779,6 +1869,7 @@ def run_ir(params: dict) -> dict:
         "method": f"{method}/{basis}",
         "energy": round(float(mf.e_tot), 10),
         "wallTimeMs": round(wall_ms, 3),
+        "scfCacheHit": cache_hit,
         **analysis,
     }
 

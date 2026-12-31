@@ -1967,11 +1967,32 @@ struct IRMode: Identifiable, Hashable {
     }
 }
 
+enum IRQuality: String, CaseIterable, Identifiable {
+    case fast = "fast"
+    case precise = "precise"
+
+    var id: String { rawValue }
+}
+
+struct IRProgressState: Equatable {
+    let stage: String
+    let fraction: Double
+    let detailEn: String
+    let detailZh: String
+
+    var localizedDetail: String {
+        let preferred = Locale.preferredLanguages.first ?? Locale.current.identifier
+        return preferred.lowercased().hasPrefix("zh") ? detailZh : detailEn
+    }
+}
+
 struct IRResult {
     init(_ json: JSONObject) { self.init(json.raw) }
     let method: String
     let energy: Double
     let wallTimeMs: Double
+    let irQuality: String
+    let scfCacheHit: Bool
     let imaginaryCount: Int
     let zpeHa: Double
     let fwhmCm1: Double
@@ -1986,6 +2007,8 @@ struct IRResult {
         self.method = raw["method"] as? String ?? ""
         self.energy = (raw["energy"] as? NSNumber)?.doubleValue ?? 0
         self.wallTimeMs = (raw["wallTimeMs"] as? NSNumber)?.doubleValue ?? 0
+        self.irQuality = raw["irQuality"] as? String ?? "fast"
+        self.scfCacheHit = (raw["scfCacheHit"] as? NSNumber)?.boolValue ?? false
         self.imaginaryCount = (raw["imaginaryCount"] as? NSNumber)?.intValue ?? 0
         self.zpeHa = (raw["zpeHa"] as? NSNumber)?.doubleValue ?? 0
         self.fwhmCm1 = (raw["fwhmCm1"] as? NSNumber)?.doubleValue ?? 24.0

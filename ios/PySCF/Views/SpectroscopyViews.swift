@@ -789,8 +789,53 @@ private struct IRTabContent: View {
     @State private var showAllModes = false
     @State private var showZoomSheet = false
 
+    private var irQualityPickerRow: some View {
+        HStack(spacing: 10) {
+            Text(L("results.ir.qualityLabel"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker(L("results.ir.qualityLabel"), selection: $model.irQuality) {
+                Text(L("results.ir.qualityFast")).tag(IRQuality.fast)
+                Text(L("results.ir.qualityPrecise")).tag(IRQuality.precise)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 210)
+            .disabled(model.isLoadingIR)
+            Spacer()
+        }
+    }
+
+    private var irProgressCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let frac = model.irProgress?.fraction ?? 0.05
+            HStack {
+                Text(model.irProgress?.localizedDetail ?? L("results.ir.computing"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text(String(format: "%.0f%% · %.1fs", frac * 100.0, model.irElapsedSeconds))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            ProgressView(value: frac, total: 1.0)
+                .progressViewStyle(.linear)
+                .animation(.easeInOut(duration: 0.25), value: frac)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            irQualityPickerRow
+
+            if model.isLoadingIR {
+                irProgressCard
+            }
+
             if let ir = model.irResult {
                 irSummaryRow(ir)
 
@@ -827,6 +872,9 @@ private struct IRTabContent: View {
                 irPeakTable(ir)
 
                 HStack {
+                    Text(ir.irQuality == "precise" ? L("results.ir.badgePrecise") : L("results.ir.badgeFast"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button {
                         Task { await model.loadIR() }
@@ -836,28 +884,19 @@ private struct IRTabContent: View {
                     }
                     .disabled(model.isLoadingIR || model.isBusy)
                 }
-            } else {
+            } else if !model.isLoadingIR {
                 Text(L("results.ir.prompt"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
-                if model.isLoadingIR {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text(L("results.ir.computing"))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Button {
-                        Task { await model.loadIR() }
-                    } label: {
-                        Label(L("results.ir.compute"), systemImage: "waveform.path.ecg")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.isBusy)
+                Button {
+                    Task { await model.loadIR() }
+                } label: {
+                    Label(L("results.ir.compute"), systemImage: "waveform.path.ecg")
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isBusy)
             }
         }
         .sheet(isPresented: $showZoomSheet) {

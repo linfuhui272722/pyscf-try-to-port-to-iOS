@@ -534,7 +534,9 @@ struct PySCFEngine {
         charge: Int = 0,
         spin: Int = 0,
         solvent: String? = nil,
-        solventEps: Double? = nil
+        solventEps: Double? = nil,
+        irQuality: String = "fast",
+        progressFile: String? = nil
     ) async throws -> IRResult {
         try await run {
             var params: [String: Any] = [
@@ -544,7 +546,11 @@ struct PySCFEngine {
                 "xc": xc,
                 "charge": charge,
                 "spin": spin,
+                "irQuality": irQuality,
             ]
+            if let pf = progressFile, !pf.isEmpty {
+                params["progressFile"] = pf
+            }
             Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
             return IRResult(try call("ir", params))
         }

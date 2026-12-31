@@ -454,6 +454,9 @@ final class AppModel: ObservableObject {
     /// Harmonic IR vibrational spectroscopy result for the last run.
     @Published var irResult: IRResult?
     @Published var isLoadingIR = false
+    @Published var irQuality: IRQuality = .fast
+    @Published var irProgress: IRProgressState?
+    @Published var irElapsedSeconds: Double = 0
     private var irRequestToken = 0
 
     /// GIAO 1H / 13C NMR spectroscopy result for the last closed-shell run.
@@ -1134,11 +1137,43 @@ final class AppModel: ObservableObject {
         }
         irRequestToken += 1
         let token = irRequestToken
+        let quality = irQuality
+        let startedAt = Date()
+        let progressURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pyscf_ir_progress_\(UUID().uuidString).json")
         errorMessage = nil
         isLoadingIR = true
+        irElapsedSeconds = 0
+        irProgress = IRProgressState(
+            stage: "init",
+            fraction: 0.02,
+            detailEn: "Starting IR calculation...",
+            detailZh: "正在启动红外光谱计算..."
+        )
+
+        let poller = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { break }
+                guard let self = self, self.irRequestToken == token, self.isLoadingIR else { break }
+                self.irElapsedSeconds = Date().timeIntervalSince(startedAt)
+                if let data = try? Data(contentsOf: progressURL),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let stage = obj["stage"] as? String ?? "running"
+                    let frac = (obj["fraction"] as? NSNumber)?.doubleValue ?? 0.05
+                    let en = obj["detailEn"] as? String ?? ""
+                    let zh = obj["detailZh"] as? String ?? ""
+                    self.irProgress = IRProgressState(stage: stage, fraction: frac, detailEn: en, detailZh: zh)
+                }
+            }
+        }
+
         defer {
+            poller.cancel()
+            try? FileManager.default.removeItem(at: progressURL)
             if token == irRequestToken {
                 isLoadingIR = false
+                irProgress = nil
             }
         }
         do {
@@ -1150,12 +1185,15 @@ final class AppModel: ObservableObject {
                 charge: charge,
                 spin: spin,
                 solvent: activeSolventKey,
-                solventEps: activeSolventEps)
+                solventEps: activeSolventEps,
+                irQuality: quality.rawValue,
+                progressFile: progressURL.path)
             guard token == irRequestToken else { return }
             irResult = output
-            log("IR (\(output.method)): \(output.modes.count) modes, "
+            log("IR (\(output.method), \(output.irQuality), cache=\(output.scfCacheHit)): \(output.modes.count) modes, "
                 + "ZPE=" + String(format: "%.5f Ha", output.zpeHa)
-                + ", imaginary=\(output.imaginaryCount)")
+                + ", imaginary=\(output.imaginaryCount), "
+                + String(format: "%.1fs", output.wallTimeMs / 1000.0))
         } catch {
             guard token == irRequestToken else { return }
             irResult = nil

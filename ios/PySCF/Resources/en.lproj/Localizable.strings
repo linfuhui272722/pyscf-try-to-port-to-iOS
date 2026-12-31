@@ -412,3 +412,9 @@
 "results.nmr.claydenHint" = "Colored circles on the structure match the colored bands on the spectrum. Tap figure to zoom; tap a row below to highlight.";
 "results.nmr.compute1H" = "Compute ¹H NMR";
 "results.nmr.compute13C" = "Compute ¹³C NMR";
+
+"results.ir.qualityLabel" = "Hessian Grid";
+"results.ir.qualityFast" = "Fast (~2x)";
+"results.ir.qualityPrecise" = "Precise";
+"results.ir.badgeFast" = "Mode: Fast (level-1 DFT grid, CPHF 1e-6)";
+"results.ir.badgePrecise" = "Mode: Precise (full DFT grid, CPHF 1e-9)";
