@@ -94,11 +94,16 @@ def _sym_orth_cols(mat: np.ndarray) -> np.ndarray:
     return mat @ (evecs * inv_sqrt) @ evecs.T
 
 
-def _solve_simplex_qp(g_mat: np.ndarray, b_vec: np.ndarray, reg: float = 2.5e-3) -> np.ndarray:
-    """Solve min_{w >= 0, sum w = 1} 0.5 w^T (G + reg I) w - b^T w.
+def _solve_simplex_qp(
+    g_mat: np.ndarray,
+    b_vec: np.ndarray,
+    reg: float = 2.5e-3,
+    diag_weights: np.ndarray | None = None,
+) -> np.ndarray:
+    """Solve min_{w >= 0, sum w = 1} 0.5 w^T (G + reg D) w - b^T w.
 
-    The small symmetric ridge breaks null-space degeneracy equally across
-    symmetry-equivalent Lewis structures while preserving variational optimality.
+    The small diagonal ridge breaks 1-RDM null-space degeneracy while preserving
+    variational optimality and exact symmetry across equivalent Lewis structures.
     """
     n = len(b_vec)
     if n == 0:
@@ -106,7 +111,8 @@ def _solve_simplex_qp(g_mat: np.ndarray, b_vec: np.ndarray, reg: float = 2.5e-3)
     if n == 1:
         return np.array([1.0], dtype=float)
 
-    g_reg = 0.5 * (g_mat + g_mat.T) + reg * np.eye(n)
+    ridge_diag = np.ones(n, dtype=float) if diag_weights is None else np.asarray(diag_weights, dtype=float)
+    g_reg = 0.5 * (g_mat + g_mat.T) + reg * np.diag(ridge_diag)
     w0 = np.ones(n, dtype=float) / float(n)
     res = minimize(
         lambda w: 0.5 * float(w @ g_reg @ w) - float(b_vec @ w),
@@ -520,60 +526,92 @@ def _run_nrt_spin_channel(
             "best_nl_electrons": 0.0,
         }
 
-    # Build orthonormal Lewis orbital basis (including degenerate pi-plane swaps)
-    exp_owner: list[int] = []
-    c_list: list[np.ndarray] = []
-    b_list: list[float] = []
-    proj_list: list[float] = []
-    e_list: list[float] = []
+    # Build orthonormal Lewis orbital basis grouped by Lewis graph so degenerate
+    # pi-plane realizations (e.g. N-=N+=O, S=C=N-, O=C=O) are averaged into a single
+    # density operator BEFORE the QP. Splitting one graph into two QP variables
+    # halves its L2 ridge penalty and artificially biases weights along exact
+    # 1-RDM linear degeneracies.
     e_scale = 1.0 if is_single_spin else 2.0
+    grouped: list[dict[str, Any]] = []
 
     for s_idx, (bo_d, lp_d) in enumerate(structs):
         variants = _build_lewis_orbs_variants(p_mat, ao_ix, bo_d, lp_d)
+        if not variants:
+            continue
+        b_vals: list[float] = []
+        proj_vals: list[float] = []
+        e_vals: list[float] = []
         for c_g in variants:
             ov = c_val.T @ c_g
-            b_val = float(np.sum(ov * ov))
-            proj_val = (
+            b_vals.append(float(np.sum(ov * ov)))
+            proj_vals.append(
                 float(abs(np.linalg.det(ov)) ** 2)
                 if ov.shape[0] == ov.shape[1] and ov.shape[0] > 0
                 else 0.0
             )
-            e_val = e_scale * float(np.trace(c_g.T @ f_nao @ c_g))
-            exp_owner.append(s_idx)
-            c_list.append(c_g)
-            b_list.append(b_val)
-            proj_list.append(proj_val)
-            e_list.append(e_val)
+            e_vals.append(e_scale * float(np.trace(c_g.T @ f_nao @ c_g)))
+        grouped.append(
+            {
+                "s_idx": s_idx,
+                "variants": variants,
+                "b_overlap": float(np.mean(b_vals)),
+                "projection": float(np.mean(proj_vals)),
+                "energy_au": float(np.mean(e_vals)),
+            }
+        )
 
-    b_arr = np.asarray(b_list, dtype=float)
-    proj_arr = np.asarray(proj_list, dtype=float)
-    e_arr = np.asarray(e_list, dtype=float)
+    # Retain top 100 distinct Lewis graphs by density-matrix overlap for fast, accurate QP
+    top_k = min(100, len(grouped))
+    grouped.sort(key=lambda g: -g["b_overlap"])
+    grouped = grouped[:top_k]
 
-    # Retain top 100 realizations by density-matrix overlap for fast, accurate QP
-    top_k = min(100, len(c_list))
-    order = np.argsort(b_arr)[::-1][:top_k]
-    exp_owner = [exp_owner[k] for k in order]
-    c_list = [c_list[k] for k in order]
-    b_arr = b_arr[order]
-    proj_arr = proj_arr[order]
-    e_arr = e_arr[order]
+    m = len(grouped)
+    b_arr = np.array([g["b_overlap"] for g in grouped], dtype=float)
+    proj_arr = np.array([g["projection"] for g in grouped], dtype=float)
+    e_arr = np.array([g["energy_au"] for g in grouped], dtype=float)
 
-    m = len(c_list)
+    # Build averaged Gram matrix G_ab = mean_{i in a, j in b} Tr(P_i P_j)
     g_mat = np.zeros((m, m), dtype=float)
     for i in range(m):
-        g_mat[i, i] = float(c_list[i].shape[1])
+        vi = grouped[i]["variants"]
+        ni = len(vi)
+        if ni == 1:
+            g_mat[i, i] = float(vi[0].shape[1])
+        else:
+            acc = 0.0
+            for ci in vi:
+                for ci2 in vi:
+                    ov = ci.T @ ci2
+                    acc += float(np.sum(ov * ov))
+            g_mat[i, i] = acc / float(ni * ni)
         for j in range(i + 1, m):
-            ov = c_list[i].T @ c_list[j]
-            val = float(np.sum(ov * ov))
+            vj = grouped[j]["variants"]
+            acc = 0.0
+            for ci in vi:
+                for cj in vj:
+                    ov = ci.T @ cj
+                    acc += float(np.sum(ov * ov))
+            val = acc / float(ni * len(vj))
             g_mat[i, j] = g_mat[j, i] = val
 
-    w_exp = _solve_simplex_qp(g_mat, b_arr, reg=2.5e-3)
+    # Use bounded inverse-Slater-projection diagonal ridge to break exact 1-RDM
+    # null-space degeneracies in favor of higher-projection structures while
+    # keeping symmetry-equivalent structures strictly equal.
+    p_max = float(np.max(proj_arr)) if len(proj_arr) > 0 else 0.0
+    if p_max > 1e-12:
+        p_rel = np.clip(proj_arr / p_max, 0.05, 1.0)
+        diag_w = 1.0 / p_rel
+        diag_w = diag_w / float(np.mean(diag_w))
+    else:
+        diag_w = None
+
+    w_merged = _solve_simplex_qp(g_mat, b_arr, reg=2.5e-3, diag_weights=diag_w)
 
     # Compute overall density-matrix reproducibility: 1 - ||P - sum w P_k||_F^2 / (2 * n_orbs)
-    quad_err = max(0.0, float(n_orbs) - 2.0 * float(b_arr @ w_exp) + float(w_exp @ g_mat @ w_exp))
+    quad_err = max(0.0, float(n_orbs) - 2.0 * float(b_arr @ w_merged) + float(w_merged @ g_mat @ w_merged))
     repro = max(0.0, min(1.0, 1.0 - quad_err / max(float(n_orbs), 1.0)))
 
-    # Overlap rank of Gram matrix G
+    # Overlap rank of merged Gram matrix G
     g_evals = np.linalg.eigvalsh(0.5 * (g_mat + g_mat.T))
     overlap_rank = int(np.sum(g_evals > 1e-6))
 
@@ -583,27 +621,21 @@ def _run_nrt_spin_channel(
     res_energy_au = max(0.0, e_min_lewis - e_actual)
     best_nl_e = e_scale * max(0.0, float(n_orbs) - float(np.max(b_arr)))
 
-    # Merge degenerate realizations belonging to the same Lewis graph
-    merged: dict[int, dict[str, Any]] = {}
-    for k, s_idx in enumerate(exp_owner):
-        wk = float(w_exp[k])
-        if s_idx not in merged:
-            merged[s_idx] = {
+    items: list[dict[str, Any]] = []
+    for k, g in enumerate(grouped):
+        s_idx = int(g["s_idx"])
+        items.append(
+            {
                 "bo": structs[s_idx][0],
                 "lp": structs[s_idx][1],
-                "weight": wk,
+                "weight": float(w_merged[k]),
                 "projection": float(proj_arr[k]),
                 "b_overlap": float(b_arr[k]),
                 "energy_au": float(e_arr[k]),
             }
-        else:
-            rec = merged[s_idx]
-            rec["weight"] += wk
-            rec["projection"] = max(rec["projection"], float(proj_arr[k]))
-            rec["b_overlap"] = max(rec["b_overlap"], float(b_arr[k]))
-            rec["energy_au"] = min(rec["energy_au"], float(e_arr[k]))
+        )
 
-    items = sorted(merged.values(), key=lambda r: (-r["weight"], -r["b_overlap"]))
+    items.sort(key=lambda r: (-r["weight"], -r["b_overlap"]))
     return {
         "structures": items,
         "weights": np.array([it["weight"] for it in items], dtype=float),
