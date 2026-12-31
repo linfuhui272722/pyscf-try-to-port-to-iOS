@@ -441,17 +441,63 @@ def _run_nrt_spin_channel(
 
     edge_opts, active_edges, fixed_edges = _classify_edge_options(bonded, w_mat, caps, val_e, subsystem_atoms)
     if not active_edges:
+        fixed_bo = {e: edge_opts[e][0] for e in fixed_edges}
+        rem_cap_s = list(caps)
+        for (i, j), bo in fixed_bo.items():
+            rem_cap_s[i] = max(0, rem_cap_s[i] - bo)
+            rem_cap_s[j] = max(0, rem_cap_s[j] - bo)
+        fixed_lps_s: dict[int, int] = {}
+        for a in range(n_at):
+            deg = sum(bo for (i, j), bo in fixed_bo.items() if i == a or j == a)
+            if not is_single_spin:
+                lp = max(0, min(rem_cap_s[a], (val_e[a] - deg) // 2))
+            else:
+                pop_a = float(np.trace(p_mat[np.ix_(ao_ix[a], ao_ix[a])]))
+                lp = max(0, min(rem_cap_s[a], int(round(pop_a - 0.5 * deg))))
+            fixed_lps_s[a] = lp
+
+        e_scale_s = 1.0 if is_single_spin else 2.0
+        variants_s = _build_lewis_orbs_variants(p_mat, ao_ix, fixed_bo, fixed_lps_s)
+        b_ov_s = float(n_orbs)
+        proj_s = 1.0
+        e_actual_s = e_scale_s * float(np.trace(c_val.T @ f_nao @ c_val))
+        e_lewis_s = e_actual_s
+        if variants_s:
+            c_g = variants_s[0]
+            ov = c_val.T @ c_g
+            b_ov_s = float(np.sum(ov * ov))
+            if ov.shape[0] == ov.shape[1] and ov.shape[0] > 0:
+                sign, logabsdet = np.linalg.slogdet(ov)
+                lp_val = 2.0 * float(logabsdet) if sign != 0.0 and np.isfinite(logabsdet) else -60.0
+                proj_s = float(np.exp(lp_val)) if lp_val > -700.0 else 0.0
+            else:
+                proj_s = 0.0
+            e_lewis_s = e_scale_s * float(np.trace(c_g.T @ f_nao @ c_g))
+
+        repro_s = max(0.0, min(1.0, b_ov_s / max(float(n_orbs), 1.0)))
+        best_nl_s = e_scale_s * max(0.0, float(n_orbs) - b_ov_s)
+        disp_edges = list(fixed_edges)
+        disp_atoms = sorted({a for e in disp_edges for a in e}) or list(range(n_at))
         return {
-            "structures": [],
-            "weights": np.zeros((0,), dtype=float),
-            "active_edges": [],
-            "active_atoms": [],
+            "structures": [
+                {
+                    "bo": fixed_bo,
+                    "lp": fixed_lps_s,
+                    "weight": 1.0,
+                    "projection": proj_s,
+                    "b_overlap": b_ov_s,
+                    "energy_au": e_lewis_s,
+                }
+            ],
+            "weights": np.array([1.0], dtype=float),
+            "active_edges": disp_edges,
+            "active_atoms": disp_atoms,
             "n_orbs": n_orbs,
-            "total_enumerated": 0,
-            "overlap_rank": 0,
-            "reproducibility": 1.0,
-            "resonance_energy_au": 0.0,
-            "best_nl_electrons": 0.0,
+            "total_enumerated": 1,
+            "overlap_rank": 1,
+            "reproducibility": repro_s,
+            "resonance_energy_au": max(0.0, e_lewis_s - e_actual_s),
+            "best_nl_electrons": best_nl_s,
         }
 
     fixed_bo = {e: edge_opts[e][0] for e in fixed_edges}
@@ -1146,17 +1192,6 @@ def compute(
                 "可查看上方 E(2) 分析弱超共轭相互作用。"
             )
 
-        # Check if saturated single-Lewis (e.g. ethanol: w_max >= 0.96, neutral, tiny NL electrons)
-        top_s = res["structures"][0]
-        top_q = [
-            val_e[a] - sum(bo for (i, j), bo in top_s["bo"].items() if i == a or j == a) - 2 * top_s["lp"].get(a, 0)
-            for a in active_atoms
-        ]
-        if top_s["weight"] >= 0.995 and res["best_nl_electrons"] < 0.35 and all(q == 0 for q in top_q):
-            raise ValueError(
-                f"当前分子由单一经典 Lewis 结构主导（权重 {top_s['weight'] * 100:.1f}%，无显著多结构共振），"
-                "可查看上方 E(2) 分析弱超共轭相互作用。"
-            )
 
         combined_items = [
             {
