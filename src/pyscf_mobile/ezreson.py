@@ -329,16 +329,18 @@ def _build_lewis_and_nonlewis(
     bonds_dict: dict[tuple[int, int], int],
     lps_dict: dict[int, int],
     caps: list[int],
-) -> tuple[list[tuple[str, Any, np.ndarray]], list[tuple[str, Any, np.ndarray]]]:
+) -> tuple[list[tuple[str, Any, np.ndarray, int]], list[tuple[str, Any, np.ndarray, int]]]:
     """Build occupied Lewis orbitals (BD, LP) and non-Lewis valence orbitals (BD*, LV)
     for a given Lewis graph (bonds_dict, lps_dict) directly from density matrix P.
+    Each tuple is (kind, key, orbital_vec, layer) where layer=1 for sigma BD/BD*,
+    layer>=2 for pi BD/BD*, and layer=0 for LP/LV.
     """
     n_bas = p_mat.shape[0]
     n_atoms = len(ao_ix)
     max_order = max((bo for bo in bonds_dict.values()), default=0)
     q_proj = [np.eye(len(ao_ix[a]), dtype=float) for a in range(n_atoms)]
-    donors: list[tuple[str, Any, np.ndarray]] = []
-    acceptors: list[tuple[str, Any, np.ndarray]] = []
+    donors: list[tuple[str, Any, np.ndarray, int]] = []
+    acceptors: list[tuple[str, Any, np.ndarray, int]] = []
 
     for layer in range(1, max_order + 1):
         layer_bonds = [((i, j), bo) for (i, j), bo in sorted(bonds_dict.items()) if bo >= layer]
@@ -398,8 +400,8 @@ def _build_lewis_and_nonlewis(
             v_star = np.zeros(n_bas, dtype=float)
             v_star[ixi] = c_star[0] * u
             v_star[ixj] = c_star[1] * v
-            donors.append(("BD", (i, j), v_bd))
-            acceptors.append(("BD*", (i, j), v_star))
+            donors.append(("BD", (i, j), v_bd, layer))
+            acceptors.append(("BD*", (i, j), v_star, layer))
 
     for a in range(n_atoms):
         ixa = ao_ix[a]
@@ -423,9 +425,9 @@ def _build_lewis_and_nonlewis(
             vec = np.zeros(n_bas, dtype=float)
             vec[ixa] = orb_loc
             if k_idx < n_lp:
-                donors.append(("LP", a, vec))
+                donors.append(("LP", a, vec, 0))
             elif k_idx < n_lp + n_lv:
-                acceptors.append(("LV", a, vec))
+                acceptors.append(("LV", a, vec, 0))
 
     return donors, acceptors
 
@@ -464,6 +466,59 @@ def _find_reference_lewis(
                     deg[j] += 1
                     used_bonds += 1
 
+        # Augmenting-path refinement on layer 2 (pi matching) so greedy ordering
+        # can never get trapped in a suboptimal 2-double-bond matching on a 6-ring
+        # (e.g. picking para edges (0,1) and (3,4) leaving 2 and 5 isolated).
+        if layer == 2 and used_bonds < max_bonds:
+            pi_edges = [e for e in bonded if bo[e] >= 1 and float(w_mat[e[0], e[1]]) >= 1.15]
+            pi_adj: dict[int, list[tuple[int, tuple[int, int]]]] = {a: [] for a in range(n_at)}
+            for i, j in pi_edges:
+                pi_adj[i].append((j, (i, j)))
+                pi_adj[j].append((i, (i, j)))
+
+            improved = True
+            while improved and used_bonds < max_bonds:
+                improved = False
+                free_atoms = [a for a in range(n_at) if deg[a] < caps[a] and pi_adj[a]]
+                for start in free_atoms:
+                    if deg[start] >= caps[start]:
+                        continue
+                    # BFS for alternating path: unmatched(bo==1) -> matched(bo==2) -> ... -> unmatched to another free atom
+                    queue: list[tuple[int, bool, list[tuple[int, int]]]] = [(start, True, [])]
+                    seen_state: set[tuple[int, bool]] = {(start, True)}
+                    aug_path: list[tuple[int, int]] | None = None
+                    while queue and aug_path is None:
+                        u, want_unmatched, path_e = queue.pop(0)
+                        for v, e in pi_adj[u]:
+                            if e in path_e:
+                                continue
+                            is_unmatched = (bo[e] == 1)
+                            if want_unmatched and not is_unmatched:
+                                continue
+                            if (not want_unmatched) and (bo[e] != 2):
+                                continue
+                            new_path = path_e + [e]
+                            if want_unmatched and v != start and deg[v] < caps[v]:
+                                aug_path = new_path
+                                break
+                            st = (v, not want_unmatched)
+                            if st not in seen_state and len(new_path) <= 9:
+                                seen_state.add(st)
+                                queue.append((v, not want_unmatched, new_path))
+                    if aug_path is not None:
+                        for idx_e, e in enumerate(aug_path):
+                            if idx_e % 2 == 0:
+                                bo[e] += 1
+                                deg[e[0]] += 1
+                                deg[e[1]] += 1
+                            else:
+                                bo[e] -= 1
+                                deg[e[0]] -= 1
+                                deg[e[1]] -= 1
+                        used_bonds += 1
+                        improved = True
+                        break
+
     rem_lp = n_orbs - used_bonds
     lp: dict[int, int] = {a: 0 for a in range(n_at)}
     pop_a = [float(np.trace(p_mat[np.ix_(ao_ix[a], ao_ix[a])])) for a in range(n_at)]
@@ -484,6 +539,40 @@ def _find_reference_lewis(
     return bo, lp
 
 
+def _find_even_conjugated_cycles(
+    bonded: list[tuple[int, int]],
+    bo_cur: dict[tuple[int, int], int],
+    max_len: int = 10,
+) -> list[list[tuple[int, int]]]:
+    """Find simple even-length cycles (length 4..max_len) with alternating bo >= 2 and bo == 1."""
+    adj: dict[int, list[tuple[int, tuple[int, int]]]] = {}
+    for i, j in bonded:
+        if bo_cur.get((i, j), 0) >= 1:
+            adj.setdefault(i, []).append((j, (i, j)))
+            adj.setdefault(j, []).append((i, (i, j)))
+    cycles: list[list[tuple[int, int]]] = []
+    seen: set[frozenset[tuple[int, int]]] = set()
+    for start in sorted(adj.keys()):
+        stack: list[tuple[int, list[int], list[tuple[int, int]], bool]] = [(start, [start], [], True)]
+        while stack:
+            u, path, edges, need_double = stack.pop()
+            for v, e in adj.get(u, []):
+                bo = bo_cur.get(e, 0)
+                if need_double and bo < 2:
+                    continue
+                if (not need_double) and bo != 1:
+                    continue
+                if v == start and (not need_double) and len(path) >= 4:
+                    cyc = edges + [e]
+                    key = frozenset(cyc)
+                    if key not in seen:
+                        seen.add(key)
+                        cycles.append(cyc)
+                elif v > start and v not in path and len(path) < max_len:
+                    stack.append((v, path + [v], edges + [e], not need_double))
+    return cycles
+
+
 def _generate_curved_arrow_structures(
     p_mat: np.ndarray,
     ao_ix: list[np.ndarray],
@@ -497,18 +586,20 @@ def _generate_curved_arrow_structures(
     subsystem_atoms: list[int] | None = None,
     max_depth: int = 3,
     max_structs: int = 180,
-    p_thresh: float = 0.05,
+    p_thresh: float = 0.06,
+    sigma_cleave_thresh: float = 0.22,
 ) -> list[tuple[dict[tuple[int, int], int], dict[int, int]]]:
     """Wavefunction-driven curved-arrow BFS resonance generator.
 
     Starts from the capacity-valid reference Lewis structure and generates
     candidate resonance structures exclusively by following real quantum-mechanical
     donor -> acceptor couplings |<phi_D | P | phi_A>| in the wavefunction:
-      1. LP(a) -> LV(b)       (n -> empty-p / empty-s coordinate bond formation)
-      2. LP(a) -> BD*(b, c)   (n -> pi* / n -> sigma* 3-atom resonance push)
-      3. BD(a, b) -> LV(c)    (pi/sigma -> empty-p/s bond shift & hyperconjugation)
-      4. BD(a, b) -> BD*(c, d)(pi -> pi* / sigma -> sigma* 4-atom conjugated push)
-      5. Intra-bond pi polarization for polarized or delocalized multiple bonds
+      1. Concerted cyclic ring shift (alternating 2 <-> 1 Kekule flip on conjugated rings)
+      2. LP(a) -> LV(b)       (n -> empty-p / empty-s coordinate bond formation)
+      3. LP(a) -> BD*(b, c)   (n -> pi* / n -> sigma* 3-atom resonance push)
+      4. BD(a, b) -> LV(c)    (pi/sigma -> empty-p/s bond shift & hyperconjugation)
+      5. BD(a, b) -> BD*(c, d)(pi -> pi* / sigma -> sigma* 4-atom conjugated push)
+      6. Intra-bond pi polarization for polarized or delocalized multiple bonds
 
     Zero Wiberg-cutoff edge heuristics, zero terminal-H locks, and zero NAO-charge
     polarity patches.
@@ -532,15 +623,34 @@ def _generate_curved_arrow_structures(
     def _in_sub(a: int) -> bool:
         return sub_set is None or a in sub_set
 
+    def _max_bo(e: tuple[int, int]) -> int:
+        # A triple bond uses 1 sigma + 2 pi orbitals, leaving at most 1 remaining sigma
+        # hybrid per endpoint (topological degree <= 2 on both atoms).
+        return 3 if (len(adj[e[0]]) <= 2 and len(adj[e[1]]) <= 2) else 2
+
     def _key(bo_d: dict[tuple[int, int], int], lp_d: dict[int, int]) -> tuple[Any, Any]:
         return (
             tuple((e, bo_d.get(e, 0)) for e in bonded),
             tuple((a, lp_d.get(a, 0)) for a in range(n_at)),
         )
 
+    def _charge_sep(bo_d: dict[tuple[int, int], int], lp_d: dict[int, int]) -> int:
+        if is_single_spin:
+            return 0
+        tot_q = 0
+        for a in range(n_at):
+            deg_a = sum(bo for (i, j), bo in bo_d.items() if i == a or j == a)
+            tot_q += abs(val_e[a] - deg_a - 2 * lp_d.get(a, 0))
+        return tot_q
+
+    bo0, lp0 = _find_reference_lewis(p_mat, bonded, w_mat, caps, n_orbs, ao_ix)
+    base_charge_sep = _charge_sep(bo0, lp0)
+    max_charge_sep = base_charge_sep + 2
+
     def _valid(bo_d: dict[tuple[int, int], int], lp_d: dict[int, int]) -> bool:
         if sum(bo_d.values()) + sum(lp_d.values()) != n_orbs:
             return False
+        tot_abs_q = 0
         for a in range(n_at):
             deg_a = sum(bo for (i, j), bo in bo_d.items() if i == a or j == a)
             lp_a = lp_d.get(a, 0)
@@ -548,19 +658,16 @@ def _generate_curved_arrow_structures(
                 return False
             if not is_single_spin:
                 q = val_e[a] - deg_a - 2 * lp_a
-                # Pure valence-shell octet rule (no numerical q_nao threshold):
-                # electronegative lone-pair heteroatoms (N, O, F, Cl, ...) do not
-                # form incomplete-octet (sextet) cations, while complete-octet
-                # cations (F+=B-F2, O+=C-O-, pyrrole N+) and carbocation sextets
-                # (val_e == 4) are freely allowed.
                 if q > 0 and val_e[a] >= 5 and (deg_a + lp_a < caps[a]):
                     return False
                 max_q = 3 if len(adj[a]) >= 5 else 2
                 if abs(q) > max_q:
                     return False
+                tot_abs_q += abs(q)
+        if not is_single_spin and tot_abs_q > max_charge_sep:
+            return False
         return True
 
-    bo0, lp0 = _find_reference_lewis(p_mat, bonded, w_mat, caps, n_orbs, ao_ix)
     visited: dict[tuple[Any, Any], tuple[dict[tuple[int, int], int], dict[int, int]]] = {}
     visited[_key(bo0, lp0)] = (bo0, lp0)
     frontier: list[tuple[dict[tuple[int, int], int], dict[int, int]]] = [(bo0, lp0)]
@@ -568,29 +675,38 @@ def _generate_curved_arrow_structures(
     for _depth in range(max_depth):
         if not frontier or len(visited) >= max_structs:
             break
-        next_candidates: list[tuple[float, tuple[Any, Any], dict[tuple[int, int], int], dict[int, int]]] = []
+        next_candidates: list[tuple[int, float, tuple[Any, Any], dict[tuple[int, int], int], dict[int, int]]] = []
         for bo_cur, lp_cur in frontier:
             donors, acceptors = _build_lewis_and_nonlewis(p_mat, ao_ix, bo_cur, lp_cur, caps)
             if not donors:
                 continue
 
             if acceptors:
-                d_mat = np.column_stack([v for _, _, v in donors])
-                a_mat = np.column_stack([v for _, _, v in acceptors])
+                d_mat = np.column_stack([v for _, _, v, _ in donors])
+                a_mat = np.column_stack([v for _, _, v, _ in acceptors])
                 p_da = np.abs(d_mat.T @ (p_mat @ a_mat))
             else:
                 p_da = np.zeros((len(donors), 0), dtype=float)
 
             moves: list[tuple[float, dict[tuple[int, int], int], dict[int, int]]] = []
-            for di, (dk, dkey, _) in enumerate(donors):
-                for ai, (ak, akey, _) in enumerate(acceptors):
+
+            # 0. Concerted cyclic ring shift (Kekule flip on alternating even conjugated rings)
+            for cyc in _find_even_conjugated_cycles(bonded, bo_cur, max_len=10):
+                if all(_edge(*e) is not None for e in cyc):
+                    nb = dict(bo_cur)
+                    for step_idx, e in enumerate(cyc):
+                        nb[e] = nb[e] - 1 if (step_idx % 2 == 0) else nb[e] + 1
+                    moves.append((1.0, nb, dict(lp_cur)))
+
+            for di, (dk, dkey, _, _dl) in enumerate(donors):
+                for ai, (ak, akey, _, _al) in enumerate(acceptors):
                     coup = float(p_da[di, ai])
                     if coup < p_thresh:
                         continue
 
                     if dk == "LP" and ak == "LV":
                         e = _edge(dkey, akey)
-                        if e is not None and bo_cur[e] < 3 and lp_cur[dkey] >= 1:
+                        if e is not None and bo_cur[e] < _max_bo(e) and lp_cur[dkey] >= 1:
                             nb, nl = dict(bo_cur), dict(lp_cur)
                             nl[dkey] -= 1
                             nb[e] += 1
@@ -601,12 +717,14 @@ def _generate_curved_arrow_structures(
                         u, v = akey
                         if _edge(u, v) is None or not _in_sub(a):
                             continue
+                        if bo_cur[akey] == 1 and coup < sigma_cleave_thresh:
+                            continue
                         for b, c in ((u, v), (v, u)):
                             e_ab = _edge(a, b)
                             if (
                                 e_ab is not None
                                 and e_ab != akey
-                                and bo_cur[e_ab] < 3
+                                and bo_cur[e_ab] < _max_bo(e_ab)
                                 and bo_cur[akey] >= 1
                                 and lp_cur[a] >= 1
                             ):
@@ -622,12 +740,14 @@ def _generate_curved_arrow_structures(
                         c = akey
                         if _edge(u, v) is None or not _in_sub(c):
                             continue
+                        if bo_cur[dkey] == 1 and coup < sigma_cleave_thresh:
+                            continue
                         for a, b in ((u, v), (v, u)):
                             e_bc = _edge(b, c)
                             if (
                                 e_bc is not None
                                 and e_bc != dkey
-                                and bo_cur[e_bc] < 3
+                                and bo_cur[e_bc] < _max_bo(e_bc)
                                 and bo_cur[dkey] >= 1
                             ):
                                 nb, nl = dict(bo_cur), dict(lp_cur)
@@ -637,6 +757,8 @@ def _generate_curved_arrow_structures(
 
                     elif dk == "BD" and ak == "BD*":
                         if dkey != akey and _edge(*dkey) is not None and _edge(*akey) is not None:
+                            if (bo_cur[dkey] == 1 or bo_cur[akey] == 1) and coup < sigma_cleave_thresh:
+                                continue
                             u1, v1 = dkey
                             u2, v2 = akey
                             for a, b in ((u1, v1), (v1, u1)):
@@ -646,7 +768,7 @@ def _generate_curved_arrow_structures(
                                     e_bc = _edge(b, c)
                                     if (
                                         e_bc is not None
-                                        and bo_cur[e_bc] < 3
+                                        and bo_cur[e_bc] < _max_bo(e_bc)
                                         and bo_cur[dkey] >= 1
                                         and bo_cur[akey] >= 1
                                     ):
@@ -658,7 +780,7 @@ def _generate_curved_arrow_structures(
                                         moves.append((coup, nb, nl))
 
             # Intra-bond pi heterolytic polarization for polarized or delocalized multiple bonds
-            for _di, (dk, dkey, dvec) in enumerate(donors):
+            for _di, (dk, dkey, dvec, _dl) in enumerate(donors):
                 if dk == "BD" and bo_cur[dkey] >= 2 and _edge(*dkey) is not None:
                     occ_d = float(dvec @ (p_mat @ dvec))
                     u, v = dkey
@@ -677,15 +799,16 @@ def _generate_curved_arrow_structures(
                 if _valid(nb, nl):
                     k = _key(nb, nl)
                     if k not in visited:
-                        next_candidates.append((sc, k, nb, nl))
+                        next_candidates.append((_charge_sep(nb, nl), sc, k, nb, nl))
 
-        layer_map: dict[tuple[Any, Any], tuple[float, dict[tuple[int, int], int], dict[int, int]]] = {}
-        for sc, k, nb, nl in next_candidates:
-            if k not in layer_map or sc > layer_map[k][0]:
-                layer_map[k] = (sc, nb, nl)
-        ordered = sorted(layer_map.items(), key=lambda kv: -kv[1][0])
+        layer_map: dict[tuple[Any, Any], tuple[int, float, dict[tuple[int, int], int], dict[int, int]]] = {}
+        for qsep, sc, k, nb, nl in next_candidates:
+            if k not in layer_map or (qsep < layer_map[k][0]) or (qsep == layer_map[k][0] and sc > layer_map[k][1]):
+                layer_map[k] = (qsep, sc, nb, nl)
+        # Expand lowest charge separation first, then highest wavefunction coupling
+        ordered = sorted(layer_map.items(), key=lambda kv: (kv[1][0], -kv[1][1]))
         new_frontier: list[tuple[dict[tuple[int, int], int], dict[int, int]]] = []
-        for k, (_sc, nb, nl) in ordered:
+        for k, (_qsep, _sc, nb, nl) in ordered:
             if len(visited) >= max_structs:
                 break
             visited[k] = (nb, nl)
