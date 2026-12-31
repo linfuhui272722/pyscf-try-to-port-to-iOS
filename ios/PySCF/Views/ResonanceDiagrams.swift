@@ -154,11 +154,21 @@ private struct ResonanceHybridCanvas: View {
                     ? Color(red: 0.18, green: 0.49, blue: 0.96).opacity(min(1.0, 0.35 + piBo * 0.85))
                     : Color.secondary.opacity(0.45)
 
-                if piBo > 0.15 {
+                if piBo >= 1.25 {
+                    drawTripleBond(
+                        context: &context, p1: p1, p2: p2,
+                        baseWidth: 1.8,
+                        accentWidth: CGFloat(1.3 + min(piBo - 1.0, 1.0) * 1.1),
+                        offset: 4.0,
+                        baseColor: Color.primary.opacity(0.60),
+                        accentColor: lineColor,
+                        dashedOuter: piBo < 1.65
+                    )
+                } else if piBo > 0.15 {
                     drawDoubleBond(
                         context: &context, p1: p1, p2: p2,
                         baseWidth: 2.0,
-                        accentWidth: CGFloat(1.0 + piBo * 2.2),
+                        accentWidth: CGFloat(1.0 + min(piBo, 1.0) * 2.0),
                         offset: 3.4,
                         baseColor: Color.primary.opacity(0.55),
                         accentColor: lineColor,
@@ -331,7 +341,14 @@ private struct ResonanceLewisCanvas: View {
             let points = mappedPoints(atoms: atoms, size: size, padding: pad)
             let atomByIdx = Dictionary(uniqueKeysWithValues: atoms.map { ($0.index, $0) })
             let skelSet = Set(result.skeletonBonds)
-            let piSet = Set(structure.bonds)
+            var bondCounts: [ResonanceBondPair: Int] = [:]
+            for b in structure.bonds {
+                bondCounts[b, default: 0] += 1
+            }
+            var lpCounts: [Int: Int] = [:]
+            for lpIdx in structure.lonePairs {
+                lpCounts[lpIdx, default: 0] += 1
+            }
 
             // Build neighbor positions for outward lone-pair placement
             var neighbors: [Int: [CGPoint]] = [:]
@@ -341,17 +358,28 @@ private struct ResonanceLewisCanvas: View {
                     neighbors[b.j, default: []].append(p1)
                 }
             }
-            for b in structure.bonds where !skelSet.contains(b) {
+            for (b, _) in bondCounts where !skelSet.contains(b) {
                 if let p1 = points[b.i], let p2 = points[b.j] {
                     neighbors[b.i, default: []].append(p2)
                     neighbors[b.j, default: []].append(p1)
                 }
             }
 
-            // 1. Draw σ-skeleton bonds (double line when also carrying a π bond in this structure)
+            // 1. Draw σ-skeleton bonds (double or triple line when carrying 1 or 2 π bonds)
             for bond in result.skeletonBonds {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
-                if piSet.contains(bond) && result.isPiSubsystem {
+                let piCount = bondCounts[bond] ?? 0
+                if result.isPiSubsystem && piCount >= 2 {
+                    drawTripleBond(
+                        context: &context, p1: p1, p2: p2,
+                        baseWidth: 1.6,
+                        accentWidth: 2.1,
+                        offset: 3.7,
+                        baseColor: Color.primary.opacity(0.65),
+                        accentColor: accent,
+                        dashedOuter: false
+                    )
+                } else if result.isPiSubsystem && piCount == 1 {
                     drawDoubleBond(
                         context: &context, p1: p1, p2: p2,
                         baseWidth: 1.8,
@@ -366,8 +394,8 @@ private struct ResonanceLewisCanvas: View {
                     var path = Path()
                     path.move(to: p1)
                     path.addLine(to: p2)
-                    let width: CGFloat = (piSet.contains(bond) && !result.isPiSubsystem) ? 2.4 : (isSub ? 1.5 : 1.0)
-                    let col: Color = (piSet.contains(bond) && !result.isPiSubsystem)
+                    let width: CGFloat = (piCount >= 1 && !result.isPiSubsystem) ? 2.4 : (isSub ? 1.5 : 1.0)
+                    let col: Color = (piCount >= 1 && !result.isPiSubsystem)
                         ? accent
                         : Color.secondary.opacity(isSub ? 0.50 : 0.28)
                     context.stroke(path, with: .color(col), lineWidth: width)
@@ -375,7 +403,7 @@ private struct ResonanceLewisCanvas: View {
             }
 
             // 2. Draw non-bonded / long-range π pairs as dashed lines
-            for bond in structure.bonds where !skelSet.contains(bond) {
+            for (bond, _) in bondCounts where !skelSet.contains(bond) {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
                 var path = Path()
                 path.move(to: p1)
@@ -387,8 +415,8 @@ private struct ResonanceLewisCanvas: View {
                 )
             }
 
-            // 3. Draw lone pairs (••) pointing radially away from neighboring atoms
-            for lpIdx in structure.lonePairs {
+            // 3. Draw lone pairs (•• or two fanned •• pairs) pointing away from neighbors
+            for (lpIdx, count) in lpCounts {
                 guard let center = points[lpIdx] else { continue }
                 let nbrs = neighbors[lpIdx] ?? []
                 var dx: CGFloat = 0
@@ -409,17 +437,24 @@ private struct ResonanceLewisCanvas: View {
                         dy = -avgY / len
                     }
                 }
-                let nx = -dy
-                let ny = dx
-                let dist: CGFloat = 13.5
-                let spread: CGFloat = 3.2
-                let d1 = CGPoint(x: center.x + dx * dist + nx * spread, y: center.y + dy * dist + ny * spread)
-                let d2 = CGPoint(x: center.x + dx * dist - nx * spread, y: center.y + dy * dist - ny * spread)
-                let r: CGFloat = 2.4
-                context.fill(Path(ellipseIn: CGRect(x: d1.x - r, y: d1.y - r, width: r * 2, height: r * 2)),
-                             with: .color(accent))
-                context.fill(Path(ellipseIn: CGRect(x: d2.x - r, y: d2.y - r, width: r * 2, height: r * 2)),
-                             with: .color(accent))
+                let angles: [CGFloat] = count >= 2 ? [-0.90, 0.90] : [0.0]
+                for ang in angles {
+                    let c = cos(ang)
+                    let sn = sin(ang)
+                    let rdx = dx * c - dy * sn
+                    let rdy = dx * sn + dy * c
+                    let nx = -rdy
+                    let ny = rdx
+                    let dist: CGFloat = 13.5
+                    let spread: CGFloat = 3.0
+                    let d1 = CGPoint(x: center.x + rdx * dist + nx * spread, y: center.y + rdy * dist + ny * spread)
+                    let d2 = CGPoint(x: center.x + rdx * dist - nx * spread, y: center.y + rdy * dist - ny * spread)
+                    let r: CGFloat = 2.3
+                    context.fill(Path(ellipseIn: CGRect(x: d1.x - r, y: d1.y - r, width: r * 2, height: r * 2)),
+                                 with: .color(accent))
+                    context.fill(Path(ellipseIn: CGRect(x: d2.x - r, y: d2.y - r, width: r * 2, height: r * 2)),
+                                 with: .color(accent))
+                }
             }
 
             // 4. Draw atom labels on top
@@ -500,6 +535,46 @@ private func drawDoubleBond(
         context.stroke(path2, with: .color(accentColor), style: StrokeStyle(lineWidth: accentWidth, dash: [4, 2.5]))
     } else {
         context.stroke(path2, with: .color(accentColor), lineWidth: accentWidth)
+    }
+}
+
+private func drawTripleBond(
+    context: inout GraphicsContext,
+    p1: CGPoint,
+    p2: CGPoint,
+    baseWidth: CGFloat,
+    accentWidth: CGFloat,
+    offset: CGFloat,
+    baseColor: Color,
+    accentColor: Color,
+    dashedOuter: Bool
+) {
+    let vx = p2.x - p1.x
+    let vy = p2.y - p1.y
+    let len = max(hypot(vx, vy), 1e-4)
+    let nx = -vy / len * offset
+    let ny = vx / len * offset
+
+    var centerPath = Path()
+    centerPath.move(to: p1)
+    centerPath.addLine(to: p2)
+    context.stroke(centerPath, with: .color(baseColor), lineWidth: baseWidth)
+
+    var topPath = Path()
+    topPath.move(to: CGPoint(x: p1.x + nx, y: p1.y + ny))
+    topPath.addLine(to: CGPoint(x: p2.x + nx, y: p2.y + ny))
+
+    var botPath = Path()
+    botPath.move(to: CGPoint(x: p1.x - nx, y: p1.y - ny))
+    botPath.addLine(to: CGPoint(x: p2.x - nx, y: p2.y - ny))
+
+    if dashedOuter {
+        let style = StrokeStyle(lineWidth: accentWidth, dash: [4, 2.5])
+        context.stroke(topPath, with: .color(accentColor), style: style)
+        context.stroke(botPath, with: .color(accentColor), style: style)
+    } else {
+        context.stroke(topPath, with: .color(accentColor), lineWidth: accentWidth)
+        context.stroke(botPath, with: .color(accentColor), lineWidth: accentWidth)
     }
 }
 

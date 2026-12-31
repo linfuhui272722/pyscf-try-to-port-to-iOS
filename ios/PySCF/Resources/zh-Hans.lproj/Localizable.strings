@@ -322,4 +322,4 @@
 "results.resonance.hybridHint" = "线条粗细与数字标签表示总键级（σ + π），虚线表示弱的跨环/非键 π 耦合。";
 "results.resonance.other" = "其他";
 "results.resonance.details" = "查看完整数据表与键级列表";
-"results.resonance.legend" = "双线 = π 键 · •• = 孤对电子 · 虚线 = 非键/长程电子对";
+"results.resonance.legend" = "双线/三线 = π 键 · •• = 孤对电子 · 虚线 = 非键/长程电子对";

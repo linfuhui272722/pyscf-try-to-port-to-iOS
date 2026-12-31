@@ -322,4 +322,4 @@
 "results.resonance.hybridHint" = "Line weight and badge show total bond order (σ + π). Dashed lines indicate weak non-bonded π coupling.";
 "results.resonance.other" = "Other";
 "results.resonance.details" = "Numeric table & bond orders";
-"results.resonance.legend" = "Double line = π bond · •• = lone pair · Dashed = long-range pair";
+"results.resonance.legend" = "Double/triple lines = π bonds · •• = lone pair · Dashed = long-range pair";
