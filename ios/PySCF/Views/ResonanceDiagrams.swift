@@ -188,27 +188,77 @@ struct ResonanceContributionChart: View {
 /// 2D resonance hybrid diagram displaying average bond orders directly on the molecule.
 struct ResonanceHybridSection: View {
     let result: ResonanceResult
+    @State private var showZoom = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(L("results.resonance.hybrid"))
-                .font(.subheadline.bold())
+            HStack {
+                Text(L("results.resonance.hybrid"))
+                    .font(.subheadline.bold())
+                Spacer()
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             ResonanceHybridCanvas(result: result)
-                .frame(height: 196)
+                .frame(height: 210)
                 .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color(.tertiarySystemGroupedBackground))
                 )
+                .contentShape(Rectangle())
+                .onTapGesture { showZoom = true }
             Text(L("results.resonance.hybridHint"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: $showZoom) {
+            ResonanceHybridZoomSheet(result: result)
+        }
+    }
+}
+
+private struct ResonanceHybridZoomSheet: View {
+    let result: ResonanceResult
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                ResonanceHybridCanvas(result: result, zoomScale: 1.45)
+                    .frame(maxWidth: .infinity, minHeight: 340, maxHeight: 480)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .padding(.horizontal)
+
+                Text(L("results.resonance.hybridHint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+
+                Spacer()
+            }
+            .padding(.top, 12)
+            .navigationTitle(L("results.resonance.hybrid"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 }
 
 private struct ResonanceHybridCanvas: View {
     let result: ResonanceResult
+    var zoomScale: CGFloat = 1.0
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -217,7 +267,7 @@ private struct ResonanceHybridCanvas: View {
             guard !atoms.isEmpty else { return }
 
             let vis = SkeletalVisibility(atoms: atoms, skeletonBonds: result.skeletonBonds)
-            let pad: CGFloat = vis.isOrganicSkeletal ? 36 : 30
+            let pad: CGFloat = (vis.isOrganicSkeletal ? 36 : 30) * zoomScale
             let points = mappedPoints(atoms: vis.visibleAtoms, size: size, padding: pad)
             let centroid = computeCentroid(points: points)
             let boByPair = Dictionary(
@@ -228,8 +278,8 @@ private struct ResonanceHybridCanvas: View {
             // 1. Draw σ-skeleton bonds with thickness proportional to average bond order
             for bond in result.skeletonBonds {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
-                let f1: CGFloat = (vis.atomByIdx[bond.i]?.inSubsystem ?? false) ? 13.5 : 10.5
-                let f2: CGFloat = (vis.atomByIdx[bond.j]?.inSubsystem ?? false) ? 13.5 : 10.5
+                let f1: CGFloat = ((vis.atomByIdx[bond.i]?.inSubsystem ?? false) ? 13.5 : 10.5) * zoomScale
+                let f2: CGFloat = ((vis.atomByIdx[bond.j]?.inSubsystem ?? false) ? 13.5 : 10.5) * zoomScale
                 let t1 = vis.trimRadius(for: bond.i, fontSize: f1)
                 let t2 = vis.trimRadius(for: bond.j, fontSize: f2)
                 let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
@@ -319,7 +369,7 @@ private struct ResonanceHybridCanvas: View {
                         symbol: atom.symbol,
                         at: pt,
                         inSubsystem: atom.inSubsystem,
-                        fontSize: atom.inSubsystem ? 13.5 : 10.5
+                        fontSize: (atom.inSubsystem ? 13.5 : 10.5) * zoomScale
                     )
                 }
                 if atom.inSubsystem && abs(atom.formalCharge) >= 0.08 {
@@ -343,9 +393,17 @@ private struct ResonanceHybridCanvas: View {
 /// Horizontal scrollable strip of 2D resonance limiting-structure cards separated by ⟷ arrows.
 struct ResonanceStructureCarousel: View {
     let result: ResonanceResult
+    @State private var selectedIndex: Int? = nil
 
     private var featured: [ResonanceStructure] {
-        Array(result.structures.prefix(8))
+        Array(result.structures.prefix(12))
+    }
+
+    private var isZoomPresented: Binding<Bool> {
+        Binding(
+            get: { selectedIndex != nil },
+            set: { if !$0 { selectedIndex = nil } }
+        )
     }
 
     var body: some View {
@@ -358,6 +416,10 @@ struct ResonanceStructureCarousel: View {
                     let list = featured
                     ForEach(Array(list.enumerated()), id: \.element.id) { idx, item in
                         ResonanceStructureCard(result: result, structure: item)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                selectedIndex = idx
+                            }
                         if idx < list.count - 1 {
                             Text("⟷")
                                 .font(.system(size: 18, weight: .semibold))
@@ -372,6 +434,127 @@ struct ResonanceStructureCarousel: View {
             Text(L("results.resonance.legend"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: isZoomPresented) {
+            if let idx = selectedIndex, !result.structures.isEmpty {
+                ResonanceStructureZoomSheet(
+                    result: result,
+                    initialIndex: min(max(idx, 0), result.structures.count - 1)
+                )
+            }
+        }
+    }
+}
+
+private struct ResonanceStructureZoomSheet: View {
+    let result: ResonanceResult
+    @State private var currentIndex: Int
+    @Environment(\.dismiss) private var dismiss
+
+    init(result: ResonanceResult, initialIndex: Int) {
+        self.result = result
+        self._currentIndex = State(initialValue: initialIndex)
+    }
+
+    private var structure: ResonanceStructure {
+        let clamped = min(max(currentIndex, 0), max(result.structures.count - 1, 0))
+        return result.structures[clamped]
+    }
+
+    private var accent: Color {
+        ResonancePalette.color(forRank: structure.rank)
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    Text("#\(structure.rank)")
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(accent))
+
+                    Text(String(format: "%.1f%%", structure.weightPercent))
+                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+
+                    Spacer()
+
+                    HStack(spacing: 12) {
+                        Button {
+                            if currentIndex > 0 { currentIndex -= 1 }
+                        } label: {
+                            Image(systemName: "chevron.left.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(currentIndex > 0 ? Color.accentColor : Color.secondary.opacity(0.35))
+                        }
+                        .disabled(currentIndex <= 0)
+
+                        Text("\(currentIndex + 1) / \(result.structures.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            if currentIndex < result.structures.count - 1 { currentIndex += 1 }
+                        } label: {
+                            Image(systemName: "chevron.right.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(currentIndex < result.structures.count - 1 ? Color.accentColor : Color.secondary.opacity(0.35))
+                        }
+                        .disabled(currentIndex >= result.structures.count - 1)
+                    }
+                }
+                .padding(.horizontal)
+
+                ResonanceLewisCanvas(result: result, structure: structure, accent: accent, zoomScale: 1.55)
+                    .frame(maxWidth: .infinity, minHeight: 340, maxHeight: 460)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(accent.opacity(0.45), lineWidth: 1.4)
+                    )
+                    .padding(.horizontal)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(structure.label)
+                        .font(.subheadline.monospaced())
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 16) {
+                        Text(String(format: "ΔE %.2f kcal/mol", structure.relativeEnergyKcal))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "P %.4f", structure.projection))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                }
+                .padding(.horizontal)
+
+                Text(L("results.resonance.legend"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+
+                Spacer()
+            }
+            .padding(.top, 12)
+            .navigationTitle(L("results.resonance.topStructures"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 }
@@ -441,6 +624,7 @@ private struct ResonanceLewisCanvas: View {
     let result: ResonanceResult
     let structure: ResonanceStructure
     let accent: Color
+    var zoomScale: CGFloat = 1.0
 
     var body: some View {
         Canvas { context, size in
@@ -448,7 +632,7 @@ private struct ResonanceLewisCanvas: View {
             guard !atoms.isEmpty else { return }
 
             let vis = SkeletalVisibility(atoms: atoms, skeletonBonds: result.skeletonBonds)
-            let pad: CGFloat = vis.isOrganicSkeletal ? 22 : 24
+            let pad: CGFloat = (vis.isOrganicSkeletal ? 22 : 24) * zoomScale
             let points = mappedPoints(atoms: vis.visibleAtoms, size: size, padding: pad)
             let centroid = computeCentroid(points: points)
             let skelSet = Set(result.skeletonBonds)
@@ -484,8 +668,8 @@ private struct ResonanceLewisCanvas: View {
             // 1. Draw σ-skeleton bonds (single / 1.5 / double / 2.5 / triple)
             for bond in result.skeletonBonds {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
-                let f1: CGFloat = (vis.atomByIdx[bond.i]?.inSubsystem ?? false) ? 12.5 : 9.5
-                let f2: CGFloat = (vis.atomByIdx[bond.j]?.inSubsystem ?? false) ? 12.5 : 9.5
+                let f1: CGFloat = ((vis.atomByIdx[bond.i]?.inSubsystem ?? false) ? 12.5 : 9.5) * zoomScale
+                let f2: CGFloat = ((vis.atomByIdx[bond.j]?.inSubsystem ?? false) ? 12.5 : 9.5) * zoomScale
                 let t1 = vis.trimRadius(for: bond.i, fontSize: f1)
                 let t2 = vis.trimRadius(for: bond.j, fontSize: f2)
                 let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
@@ -581,8 +765,8 @@ private struct ResonanceLewisCanvas: View {
                 guard let center = points[lpIdx] else { continue }
                 let (dx, dy) = outwardDirection(from: center, neighbors: neighbors[lpIdx] ?? [])
                 let hasLabel = vis.showsLabel(for: lpIdx)
-                let dist: CGFloat = hasLabel ? 12.0 : 7.5
-                let spread: CGFloat = 2.8
+                let dist: CGFloat = (hasLabel ? 12.0 : 7.5) * zoomScale
+                let spread: CGFloat = 2.8 * zoomScale
                 let angles: [CGFloat] = count >= 2 ? [-0.90, 0.90] : [0.0]
                 for ang in angles {
                     let c = cos(ang)
@@ -631,7 +815,7 @@ private struct ResonanceLewisCanvas: View {
                         symbol: atom.symbol,
                         at: pt,
                         inSubsystem: atom.inSubsystem,
-                        fontSize: atom.inSubsystem ? 12.5 : 9.5
+                        fontSize: (atom.inSubsystem ? 12.5 : 9.5) * zoomScale
                     )
                 }
                 if let q = structure.formalCharges[idx], q != 0 {

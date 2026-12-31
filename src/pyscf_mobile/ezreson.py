@@ -722,8 +722,17 @@ def _project_molecule_2d(
     atoms: list[dict],
     chosen_atoms: list[int],
     bonded_orig: set[tuple[int, int]],
-) -> tuple[list[dict[str, Any]], list[dict[str, int]]]:
-    """Project 3D molecular coordinates onto a clean 2D plane via PCA."""
+) -> tuple[list[dict[str, Any]], list[list[int]]]:
+    """Project 3D molecular coordinates onto a clean, textbook-angle 2D view.
+
+    - Planar / linear molecules: projected onto their exact molecular plane.
+    - 3D molecules (octahedral, trigonal bipyramidal, tetrahedral, etc.):
+      aligns the vertical screen axis to a natural symmetry axis (a linear trans
+      bond pair for octahedral/TBP -> vertical axial bonds + slanted equatorial
+      plane; a bond bisector for tetrahedral/non-trans -> top-V + bottom-V
+      4-quadrant perspective) and optimizes camera yaw & pitch to maximize atom
+      separation and bond-atom clearance.
+    """
     n_at = len(atoms)
     if n_at == 0:
         return [], []
@@ -749,28 +758,112 @@ def _project_molecule_2d(
         xy = np.array([[-0.5 * dist, 0.0], [0.5 * dist, 0.0]], dtype=float)
     else:
         ref_shift = shifted[chosen_atoms] if len(chosen_atoms) >= 3 else shifted
-        _u, _s, vt = np.linalg.svd(ref_shift, full_matrices=False)
-        basis2 = vt[:2] if vt.shape[0] >= 2 else np.eye(2, 3)
-        xy = shifted @ basis2.T
+        _u, svals, vt = np.linalg.svd(ref_shift, full_matrices=False)
+        is_planar = len(svals) < 3 or float(svals[2]) < 0.12 * max(float(svals[0]), 1e-6)
 
-        # Mildly tilt 3D high-symmetry molecules (like octahedral SF6 or tetrahedral SO4^2-)
-        # if two distinct atoms overlap on top of each other in the principal 2D projection.
-        min_sep = float("inf")
-        for i in range(n_at):
-            for j in range(i + 1, n_at):
-                d2 = float(np.linalg.norm(xy[i] - xy[j]))
-                if d2 < min_sep:
-                    min_sep = d2
-        if min_sep < 0.38 and vt.shape[0] >= 3:
-            # Apply an isometric-style 35 deg / 26 deg perspective tilt so octahedral/tetrahedral
-            # axial atoms separate cleanly from the central atom in 2D.
-            e1, e2, e3 = vt[0], vt[1], vt[2]
-            a1, a2 = 0.61, 0.46
-            t1 = math.cos(a1) * e1 + math.sin(a1) * e3
-            t2 = math.cos(a2) * e2 + math.sin(a2) * (-math.sin(a1) * e1 + math.cos(a1) * e3)
-            xy = np.column_stack([shifted @ t1, shifted @ t2])
+        if is_planar:
+            basis2 = vt[:2] if vt.shape[0] >= 2 else np.eye(2, 3)
+            xy = shifted @ basis2.T
+        else:
+            # 3D molecule: choose natural vertical axis from highest-degree center
+            deg = [0] * n_at
+            nbrs: list[list[int]] = [[] for _ in range(n_at)]
+            for (i, j) in bonded_orig:
+                deg[i] += 1
+                deg[j] += 1
+                nbrs[i].append(j)
+                nbrs[j].append(i)
+            center = int(np.argmax(deg))
 
-    span = max(float(np.max(xy[:, 0]) - np.min(xy[:, 0])), float(np.max(xy[:, 1]) - np.min(xy[:, 1])), 1e-6)
+            up = None
+            c_nbrs = nbrs[center]
+            if len(c_nbrs) >= 2:
+                vecs = []
+                for nb in c_nbrs:
+                    v = coords[nb] - coords[center]
+                    nv = float(np.linalg.norm(v))
+                    if nv > 1e-6:
+                        vecs.append(v / nv)
+                # Prefer a linear trans bond pair as vertical axis (e.g. octahedral SF6, TBP PF5)
+                best_dot = 1.0
+                for a in range(len(vecs)):
+                    for b in range(a + 1, len(vecs)):
+                        d_ab = float(np.dot(vecs[a], vecs[b]))
+                        if d_ab < best_dot:
+                            best_dot = d_ab
+                            if d_ab < -0.92:
+                                up = vecs[a]
+                # Otherwise (e.g. tetrahedral SO4^2-, CH4): use bond bisector so 2 bonds point
+                # up-left/up-right (top V) and 2 point down-left/down-right (bottom inverted V)
+                if up is None and len(vecs) >= 2:
+                    bis = vecs[0] + vecs[1]
+                    nbis = float(np.linalg.norm(bis))
+                    if nbis > 1e-6:
+                        up = bis / nbis
+                if up is None and vecs:
+                    up = vecs[0]
+            if up is None:
+                up = vt[1] if vt.shape[0] >= 2 else np.array([0.0, 1.0, 0.0])
+            up = up / max(float(np.linalg.norm(up)), 1e-12)
+
+            ref = np.array([1.0, 0.0, 0.0]) if abs(float(up[0])) < 0.8 else np.array([0.0, 1.0, 0.0])
+            u1 = np.cross(up, ref)
+            u1 = u1 / max(float(np.linalg.norm(u1)), 1e-12)
+            u2 = np.cross(up, u1)
+            u2 = u2 / max(float(np.linalg.norm(u2)), 1e-12)
+
+            best_score = -1e9
+            best_xy = shifted @ vt[:2].T
+            for pitch_deg in (18.0, 22.0, 26.0):
+                pitch = math.radians(pitch_deg)
+                cp, sp = math.cos(pitch), math.sin(pitch)
+                for yaw_deg in range(0, 180, 6):
+                    yaw = math.radians(yaw_deg)
+                    cy, sy = math.cos(yaw), math.sin(yaw)
+                    ex = cy * u1 + sy * u2
+                    ez_h = -sy * u1 + cy * u2
+                    ey = cp * up + sp * ez_h
+                    cand = np.column_stack([shifted @ ex, shifted @ ey])
+                    c_span = max(
+                        float(np.max(cand[:, 0]) - np.min(cand[:, 0])),
+                        float(np.max(cand[:, 1]) - np.min(cand[:, 1])),
+                        1e-6,
+                    )
+                    cand_n = cand / c_span
+
+                    min_d = float("inf")
+                    for i in range(n_at):
+                        for j in range(i + 1, n_at):
+                            d = float(np.linalg.norm(cand_n[i] - cand_n[j]))
+                            if d < min_d:
+                                min_d = d
+
+                    min_seg = float("inf")
+                    for (i, j) in bonded_orig:
+                        p1, p2 = cand_n[i], cand_n[j]
+                        seg = p2 - p1
+                        l2 = float(np.dot(seg, seg))
+                        if l2 < 1e-9:
+                            continue
+                        for k in range(n_at):
+                            if k == i or k == j:
+                                continue
+                            t = max(0.0, min(1.0, float(np.dot(cand_n[k] - p1, seg)) / l2))
+                            d = float(np.linalg.norm(cand_n[k] - (p1 + t * seg)))
+                            if d < min_seg:
+                                min_seg = d
+
+                    score = min_d + 0.65 * (min_seg if min_seg < float("inf") else min_d)
+                    if score > best_score:
+                        best_score = score
+                        best_xy = cand
+            xy = best_xy
+
+    span = max(
+        float(np.max(xy[:, 0]) - np.min(xy[:, 0])),
+        float(np.max(xy[:, 1]) - np.min(xy[:, 1])),
+        1e-6,
+    )
     cx = 0.5 * (float(np.max(xy[:, 0])) + float(np.min(xy[:, 0])))
     cy = 0.5 * (float(np.max(xy[:, 1])) + float(np.min(xy[:, 1])))
     xy_norm = (xy - np.array([cx, cy])) / span
