@@ -33,8 +33,7 @@ struct ResultsView: View {
                         }
                         PerturbationPanel()
                         ResonancePanel()
-                        IRPanel()
-                        NMRPanel()
+                        SpectroscopyPanel()
                     }
                     logPanel(result.log)
                 } else if model.optimisation == nil {

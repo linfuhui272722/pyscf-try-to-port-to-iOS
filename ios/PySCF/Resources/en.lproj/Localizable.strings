@@ -408,3 +408,7 @@
 "results.nmr.tmsFooter" = "TMS ref: σ(¹H)=%.2f, σ(¹³C)=%.2f ppm";
 "results.nmr.periodicUnsupported" = "GIAO NMR is defined for finite molecules, not periodic cells.";
 "results.nmr.openShellUnsupported" = "GIAO NMR currently requires a closed-shell singlet state (spin = 0).";
+"results.spectroscopy" = "Spectroscopy (¹H / ¹³C NMR & IR)";
+"results.nmr.claydenHint" = "Colored circles on the structure match the colored bands on the spectrum. Tap figure to zoom; tap a row below to highlight.";
+"results.nmr.compute1H" = "Compute ¹H NMR";
+"results.nmr.compute13C" = "Compute ¹³C NMR";

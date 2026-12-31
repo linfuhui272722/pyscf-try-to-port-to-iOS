@@ -408,3 +408,7 @@
 "results.nmr.tmsFooter" = "TMS 参比：σ(¹H)=%.2f，σ(¹³C)=%.2f ppm";
 "results.nmr.periodicUnsupported" = "GIAO NMR 仅适用于有限分子体系，不支持周期性晶胞。";
 "results.nmr.openShellUnsupported" = "GIAO NMR 当前仅支持闭壳层单重态（自旋 = 0）。";
+"results.spectroscopy" = "光谱分析（¹H / ¹³C NMR · IR）";
+"results.nmr.claydenHint" = "结构式上的彩色圆圈与谱图上的彩色色带一一对应，圆圈旁标注 δ（ppm）。点击图谱可放大，点击下表可高亮对应位点。";
+"results.nmr.compute1H" = "计算 ¹H NMR";
+"results.nmr.compute13C" = "计算 ¹³C NMR";
