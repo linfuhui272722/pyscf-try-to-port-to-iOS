@@ -1560,6 +1560,7 @@ def compute(
             raise ValueError("Could not identify a multi-center resonance subsystem for this molecule.")
 
         spectator_e = _spectator_electrons_per_atom(c_lmo, c_act, ao_ix, electrons_per_orbital=2.0)
+        spectator_rad_counts: dict[int, int] = {}
 
         channel_results = []
         channel_spins = []
@@ -1637,27 +1638,61 @@ def compute(
         else:
             sub_label = f"Open-shell valence ({len(chosen_atoms)}c-{n_e}e, {n_e_a}α/{n_e_b}β)"
 
-        spectator_e = (
-            _spectator_electrons_per_atom(c_lmo_a, c_act_a, ao_ix, electrons_per_orbital=1.0)
-            + _spectator_electrons_per_atom(c_lmo_b, c_act_b, ao_ix, electrons_per_orbital=1.0)
-        )
+        spec_a = _spectator_electrons_per_atom(c_lmo_a, c_act_a, ao_ix, electrons_per_orbital=1.0)
+        spec_b = _spectator_electrons_per_atom(c_lmo_b, c_act_b, ao_ix, electrons_per_orbital=1.0)
+        spectator_e = spec_a + spec_b
+        spectator_spin = spec_a - spec_b
+        n_spec_unpaired = max(0, int(round(abs(float(np.sum(spectator_spin))))))
+        spectator_rad_counts: dict[int, int] = {}
+        if n_spec_unpaired > 0:
+            rem = n_spec_unpaired
+            for a_idx in sorted(chosen_atoms, key=lambda idx: -abs(float(spectator_spin[idx]))):
+                if rem <= 0:
+                    break
+                cnt = int(round(abs(float(spectator_spin[a_idx]))))
+                if cnt <= 0 and abs(float(spectator_spin[a_idx])) >= 0.45:
+                    cnt = 1
+                if cnt > 0:
+                    take = min(cnt, rem)
+                    spectator_rad_counts[a_idx] = take
+                    rem -= take
 
         channel_results = []
         channel_spins = []
+        f_nao_avg = 0.5 * (f_nao_a + f_nao_b)
         for (ch_atoms, c_a), (_, c_b) in zip(alpha_channels, beta_channels):
             ch_adj = _subsystem_adjacency(atoms, ch_atoms, bonded_orig)
-            channel_results.append(
-                _run_channel_wfrt(
-                    c_a, f_nao_a, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=True
+            use_paired = False
+            if c_a.shape[1] > 0 and c_a.shape[1] == c_b.shape[1]:
+                svals = np.linalg.svd(c_a.T @ c_b, compute_uv=False)
+                if len(svals) > 0 and float(np.min(svals)) > 0.85:
+                    use_paired = True
+            if use_paired:
+                # Spin-paired active channel inside a sigma-radical (e.g. NO2 pi_3^4):
+                # run closed-shell paired WFRT on the channel natural orbitals to avoid
+                # unphysical alpha/beta Linnett cross-terms.
+                p_ch = c_a @ c_a.T + c_b @ c_b.T
+                _evals, evecs = np.linalg.eigh(0.5 * (p_ch + p_ch.T))
+                c_paired = evecs[:, -c_a.shape[1]:]
+                channel_results.append(
+                    _run_channel_wfrt(
+                        c_paired, f_nao_avg, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=False
+                    )
                 )
-            )
-            channel_spins.append("alpha")
-            channel_results.append(
-                _run_channel_wfrt(
-                    c_b, f_nao_b, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=True
+                channel_spins.append("both")
+            else:
+                channel_results.append(
+                    _run_channel_wfrt(
+                        c_a, f_nao_a, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=True
+                    )
                 )
-            )
-            channel_spins.append("beta")
+                channel_spins.append("alpha")
+                channel_results.append(
+                    _run_channel_wfrt(
+                        c_b, f_nao_b, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=True
+                    )
+                )
+                channel_spins.append("beta")
 
     combined_items, stats = _combine_channels(channel_results, channel_spins, scheme)
 
@@ -1699,7 +1734,7 @@ def compute(
         w = float(it["weights"][scheme])
         for a in chosen_atoms:
             avg_lp_electrons[a] += 2.0 * lp_counts.get(a, 0) * w
-            avg_radical_electrons[a] += 1.0 * rad_counts.get(a, 0) * w
+            avg_radical_electrons[a] += 1.0 * (rad_counts.get(a, 0) + spectator_rad_counts.get(a, 0)) * w
             avg_formal_charge[a] += float(f_charges.get(a, 0)) * w
         for pair, bo in bond_orders_it.items():
             res_bond_orders[pair] = res_bond_orders.get(pair, 0.0) + bo * w
@@ -1731,8 +1766,11 @@ def compute(
         lps_flat: list[int] = []
         for a, cnt in sorted(it["lp_counts"].items()):
             lps_flat.extend([int(a)] * cnt)
+        display_rad_counts = dict(it["rad_counts"])
+        for a, cnt in spectator_rad_counts.items():
+            display_rad_counts[a] = display_rad_counts.get(a, 0) + cnt
         rads_flat: list[int] = []
-        for a, cnt in sorted(it["rad_counts"].items()):
+        for a, cnt in sorted(display_rad_counts.items()):
             rads_flat.extend([int(a)] * cnt)
         # Expand full bonds (2 half-bonds = 1 entry) + track half-bonds separately.
         bds_flat: list[list[int]] = []
@@ -1752,7 +1790,7 @@ def compute(
                 "rank": rank_idx + 1,
                 "label": _format_lewis_label(
                     it["lp_counts"],
-                    it["rad_counts"],
+                    display_rad_counts,
                     it["bond_orders"],
                     it["formal_charges"],
                     atoms,
