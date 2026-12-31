@@ -329,18 +329,16 @@ def _build_lewis_and_nonlewis(
     bonds_dict: dict[tuple[int, int], int],
     lps_dict: dict[int, int],
     caps: list[int],
-) -> tuple[list[tuple[str, Any, np.ndarray, int]], list[tuple[str, Any, np.ndarray, int]]]:
+) -> tuple[list[tuple[str, Any, np.ndarray]], list[tuple[str, Any, np.ndarray]]]:
     """Build occupied Lewis orbitals (BD, LP) and non-Lewis valence orbitals (BD*, LV)
     for a given Lewis graph (bonds_dict, lps_dict) directly from density matrix P.
-    Each tuple is (kind, key, orbital_vec, layer) where layer=1 for sigma BD/BD*,
-    layer>=2 for pi BD/BD*, and layer=0 for LP/LV.
     """
     n_bas = p_mat.shape[0]
     n_atoms = len(ao_ix)
     max_order = max((bo for bo in bonds_dict.values()), default=0)
     q_proj = [np.eye(len(ao_ix[a]), dtype=float) for a in range(n_atoms)]
-    donors: list[tuple[str, Any, np.ndarray, int]] = []
-    acceptors: list[tuple[str, Any, np.ndarray, int]] = []
+    donors: list[tuple[str, Any, np.ndarray]] = []
+    acceptors: list[tuple[str, Any, np.ndarray]] = []
 
     for layer in range(1, max_order + 1):
         layer_bonds = [((i, j), bo) for (i, j), bo in sorted(bonds_dict.items()) if bo >= layer]
@@ -400,8 +398,8 @@ def _build_lewis_and_nonlewis(
             v_star = np.zeros(n_bas, dtype=float)
             v_star[ixi] = c_star[0] * u
             v_star[ixj] = c_star[1] * v
-            donors.append(("BD", (i, j), v_bd, layer))
-            acceptors.append(("BD*", (i, j), v_star, layer))
+            donors.append(("BD", (i, j), v_bd))
+            acceptors.append(("BD*", (i, j), v_star))
 
     for a in range(n_atoms):
         ixa = ao_ix[a]
@@ -425,9 +423,9 @@ def _build_lewis_and_nonlewis(
             vec = np.zeros(n_bas, dtype=float)
             vec[ixa] = orb_loc
             if k_idx < n_lp:
-                donors.append(("LP", a, vec, 0))
+                donors.append(("LP", a, vec))
             elif k_idx < n_lp + n_lv:
-                acceptors.append(("LV", a, vec, 0))
+                acceptors.append(("LV", a, vec))
 
     return donors, acceptors
 
@@ -575,6 +573,7 @@ def _find_even_conjugated_cycles(
 
 def _generate_curved_arrow_structures(
     p_mat: np.ndarray,
+    f_nao: np.ndarray,
     ao_ix: list[np.ndarray],
     bonded: list[tuple[int, int]],
     w_mat: np.ndarray,
@@ -585,9 +584,8 @@ def _generate_curved_arrow_structures(
     is_single_spin: bool = False,
     subsystem_atoms: list[int] | None = None,
     max_depth: int = 3,
-    max_structs: int = 180,
-    p_thresh: float = 0.06,
-    sigma_cleave_thresh: float = 0.22,
+    max_structs: int = 240,
+    e2_thresh_kcal: float = 10.0,
 ) -> list[tuple[dict[tuple[int, int], int], dict[int, int]]]:
     """Wavefunction-driven curved-arrow BFS resonance generator.
 
@@ -681,12 +679,21 @@ def _generate_curved_arrow_structures(
             if not donors:
                 continue
 
+            e_scale_ch = 1.0 if is_single_spin else 2.0
+            e2_cutoff = e2_thresh_kcal * (0.5 if is_single_spin else 1.0)
             if acceptors:
-                d_mat = np.column_stack([v for _, _, v, _ in donors])
-                a_mat = np.column_stack([v for _, _, v, _ in acceptors])
-                p_da = np.abs(d_mat.T @ (p_mat @ a_mat))
+                d_mat = np.column_stack([v for _, _, v in donors])
+                a_mat = np.column_stack([v for _, _, v in acceptors])
+                fd = f_nao @ d_mat
+                fa = f_nao @ a_mat
+                eps_d = np.einsum("ij,ij->j", d_mat, fd)
+                eps_a = np.einsum("ij,ij->j", a_mat, fa)
+                f_da = d_mat.T @ fa
+                occ_d = np.clip(np.einsum("ij,ij->j", d_mat, p_mat @ d_mat), 0.0, 1.0)
+                denom = np.maximum(eps_a[None, :] - eps_d[:, None], 0.05)
+                e2_mat = (e_scale_ch * occ_d[:, None]) * (f_da * f_da) / denom * 627.509474
             else:
-                p_da = np.zeros((len(donors), 0), dtype=float)
+                e2_mat = np.zeros((len(donors), 0), dtype=float)
 
             moves: list[tuple[float, dict[tuple[int, int], int], dict[int, int]]] = []
 
@@ -696,12 +703,12 @@ def _generate_curved_arrow_structures(
                     nb = dict(bo_cur)
                     for step_idx, e in enumerate(cyc):
                         nb[e] = nb[e] - 1 if (step_idx % 2 == 0) else nb[e] + 1
-                    moves.append((1.0, nb, dict(lp_cur)))
+                    moves.append((1e6, nb, dict(lp_cur)))
 
-            for di, (dk, dkey, _, _dl) in enumerate(donors):
-                for ai, (ak, akey, _, _al) in enumerate(acceptors):
-                    coup = float(p_da[di, ai])
-                    if coup < p_thresh:
+            for di, (dk, dkey, _) in enumerate(donors):
+                for ai, (ak, akey, _) in enumerate(acceptors):
+                    e2_val = float(e2_mat[di, ai])
+                    if e2_val < e2_cutoff:
                         continue
 
                     if dk == "LP" and ak == "LV":
@@ -710,14 +717,12 @@ def _generate_curved_arrow_structures(
                             nb, nl = dict(bo_cur), dict(lp_cur)
                             nl[dkey] -= 1
                             nb[e] += 1
-                            moves.append((coup, nb, nl))
+                            moves.append((e2_val, nb, nl))
 
                     elif dk == "LP" and ak == "BD*":
                         a = dkey
                         u, v = akey
                         if _edge(u, v) is None or not _in_sub(a):
-                            continue
-                        if bo_cur[akey] == 1 and coup < sigma_cleave_thresh:
                             continue
                         for b, c in ((u, v), (v, u)):
                             e_ab = _edge(a, b)
@@ -733,14 +738,12 @@ def _generate_curved_arrow_structures(
                                 nb[e_ab] += 1
                                 nb[akey] -= 1
                                 nl[c] += 1
-                                moves.append((coup, nb, nl))
+                                moves.append((e2_val, nb, nl))
 
                     elif dk == "BD" and ak == "LV":
                         u, v = dkey
                         c = akey
                         if _edge(u, v) is None or not _in_sub(c):
-                            continue
-                        if bo_cur[dkey] == 1 and coup < sigma_cleave_thresh:
                             continue
                         for a, b in ((u, v), (v, u)):
                             e_bc = _edge(b, c)
@@ -753,12 +756,10 @@ def _generate_curved_arrow_structures(
                                 nb, nl = dict(bo_cur), dict(lp_cur)
                                 nb[dkey] -= 1
                                 nb[e_bc] += 1
-                                moves.append((coup, nb, nl))
+                                moves.append((e2_val, nb, nl))
 
                     elif dk == "BD" and ak == "BD*":
                         if dkey != akey and _edge(*dkey) is not None and _edge(*akey) is not None:
-                            if (bo_cur[dkey] == 1 or bo_cur[akey] == 1) and coup < sigma_cleave_thresh:
-                                continue
                             u1, v1 = dkey
                             u2, v2 = akey
                             for a, b in ((u1, v1), (v1, u1)):
@@ -777,10 +778,10 @@ def _generate_curved_arrow_structures(
                                         nb[e_bc] += 1
                                         nb[akey] -= 1
                                         nl[d] += 1
-                                        moves.append((coup, nb, nl))
+                                        moves.append((e2_val, nb, nl))
 
             # Intra-bond pi heterolytic polarization for polarized or delocalized multiple bonds
-            for _di, (dk, dkey, dvec, _dl) in enumerate(donors):
+            for _di, (dk, dkey, dvec) in enumerate(donors):
                 if dk == "BD" and bo_cur[dkey] >= 2 and _edge(*dkey) is not None:
                     occ_d = float(dvec @ (p_mat @ dvec))
                     u, v = dkey
@@ -838,6 +839,7 @@ def _run_nrt_spin_channel(
 
     structs = _generate_curved_arrow_structures(
         p_mat,
+        f_nao,
         ao_ix,
         bonded,
         w_mat,
