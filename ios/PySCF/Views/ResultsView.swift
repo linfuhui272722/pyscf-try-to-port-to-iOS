@@ -26,6 +26,11 @@ struct ResultsView: View {
                     // periodic cell has no localised molecular orbitals to
                     // analyse, and the engine rejects such a request.
                     if !result.periodic {
+                        if let message = model.errorMessage {
+                            Panel(title: L("builder.problem"), systemImage: "exclamationmark.triangle") {
+                                Text(message).font(.callout).foregroundStyle(.red)
+                            }
+                        }
                         PerturbationPanel()
                         ResonancePanel()
                     }

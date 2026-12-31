@@ -1004,6 +1004,7 @@ final class AppModel: ObservableObject {
         perturbationKind = chosen
         perturbationRequestToken += 1
         let token = perturbationRequestToken
+        errorMessage = nil
         isLoadingPerturbation = true
         defer {
             if token == perturbationRequestToken {
@@ -1045,17 +1046,12 @@ final class AppModel: ObservableObject {
             log("error: \(message)")
             return
         }
-        guard spin == 0 else {
-            let message = L("results.resonance.openShellUnsupported")
-            errorMessage = message
-            log("error: \(message)")
-            return
-        }
 
         resonanceMode = chosenMode
         resonanceWeightScheme = chosenScheme
         resonanceRequestToken += 1
         let token = resonanceRequestToken
+        errorMessage = nil
         isLoadingResonance = true
         defer {
             if token == resonanceRequestToken {

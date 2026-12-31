@@ -9,29 +9,13 @@ The expression is the standard second-order perturbation of the Fock matrix:
 
     E(2)_{i->j} = -n_i * |F_{ij}|^2 / (eps_j - eps_i)
 
-with ``n_i`` the donor's occupancy.  What makes the numbers come out right is
-which orbitals are used, and getting that wrong is easy in a way that is not
-obvious from the result — see the note on ``localized_orbitals.lewis_orbitals``.
-In short:
+with ``n_i`` the donor's occupancy (up to 2 for closed-shell, up to 1 per spin
+channel for open-shell UHF/UKS/ROHF/ROKS).
 
-* The donors and acceptors are the **Lewis orbitals** — bonds, lone pairs and
-  their antibond and Rydberg partners — not canonical molecular orbitals.  For
-  a converged reference, Brillouin's theorem makes the canonical occupied-virtual
-  Fock block zero, so a canonical E(2) would report essentially nothing while
-  the stabilisation it is meant to measure is real.
-* The Lewis orbitals are orthonormal across the whole molecule, so the matrix
-  element is the interaction and nothing else.
-
-The energy denominators are the diagonal Fock elements in the same orbital set.
-Only same-atom degenerate manifolds (an atom's Rydberg set, or multiple lone
-pairs on the same atom) are rotated to diagonalise the Fock matrix within
-themselves; bonds and antibonds are never mixed across centres or types, so
-every orbital keeps its true localised character, label, type, occupancy and
-molecular symmetry.
-
-Only closed-shell references are analysed.  An open-shell reference (UHF, UKS,
-or ROHF with unpaired electrons) has separate alpha and beta spin structures
-and is declined.
+For open-shell references, the alpha and beta spin manifolds are analysed
+separately with their respective Fock matrices (F_alpha, F_beta) and spin
+densities (DM_alpha, DM_beta), matching standard NBO open-shell E(2), and
+merged into a unified table tagged with ``(α)`` / ``(β)``.
 """
 
 from __future__ import annotations
@@ -60,9 +44,7 @@ _DONOR_TYPES = ("bonding", "lonePair")
 _ACCEPTOR_TYPES = ("antiBonding", "rydberg")
 
 #: Same-atom single-centre orbital types whose basis inside one atom is only
-#: defined up to an intra-manifold rotation.  Diagonalising the Fock matrix
-#: strictly within each ``(type, label)`` group fixes that gauge without mixing
-#: distinct atoms, bonds, or orbital types.
+#: defined up to an intra-manifold rotation.
 _ADAPT_TYPES = ("lonePair", "rydberg")
 
 #: Interactions weaker than this are left out of the returned table; they are
@@ -73,48 +55,49 @@ _DEFAULT_THRESHOLD_KCAL = 0.05
 _DEFAULT_MAX_INTERACTIONS = 200
 
 
-def _symmetrised_fock(mf) -> np.ndarray:
-    """The Fock matrix, symmetrised, for a closed-shell reference."""
+def _extract_fock_and_density(mf):
+    """Return ``(is_open_shell, fock_list, dm_list)`` for closed or open shell."""
     spin = int(getattr(getattr(mf, "mol", None), "spin", 0) or 0)
-    if spin != 0:
-        raise ValueError(
-            "E(2) needs a closed-shell reference: an open-shell wavefunction "
-            "has separate alpha and beta spin manifolds and cannot be paired "
-            "with total-density Lewis orbitals"
-        )
-    fock = np.asarray(mf.get_fock(), dtype=float)
-    if fock.ndim == 3:
-        raise ValueError(
-            "E(2) needs a closed-shell reference: an unrestricted wavefunction "
-            "has one Fock matrix per spin, and pairing either with the "
-            "total-density orbitals would not be meaningful"
-        )
-    return 0.5 * (fock + fock.T)
+    raw_fock = mf.get_fock()
+    fock_arr = np.asarray(raw_fock, dtype=float)
+    dm_arr = np.asarray(mf.make_rdm1(), dtype=float)
+
+    is_open = (spin != 0) or (fock_arr.ndim == 3) or (dm_arr.ndim == 3)
+    if not is_open:
+        f = 0.5 * (fock_arr + fock_arr.T)
+        return False, [f], [dm_arr]
+
+    # Open-shell: extract (F_alpha, F_beta) and (dm_alpha, dm_beta)
+    if fock_arr.ndim == 3:
+        fa = 0.5 * (fock_arr[0] + fock_arr[0].T)
+        fb = 0.5 * (fock_arr[1] + fock_arr[1].T)
+    elif hasattr(raw_fock, "focka") and hasattr(raw_fock, "fockb"):
+        fa_raw = np.asarray(raw_fock.focka, dtype=float)
+        fb_raw = np.asarray(raw_fock.fockb, dtype=float)
+        fa = 0.5 * (fa_raw + fa_raw.T)
+        fb = 0.5 * (fb_raw + fb_raw.T)
+    else:
+        f = 0.5 * (fock_arr + fock_arr.T)
+        fa, fb = f, f
+
+    if dm_arr.ndim == 3:
+        dma, dmb = dm_arr[0], dm_arr[1]
+    else:
+        dma, dmb = 0.5 * dm_arr, 0.5 * dm_arr
+
+    return True, [fa, fb], [dma, dmb]
 
 
 def _fock_adapt_same_atom_blocks(
     mf,
     fock: np.ndarray,
+    dm: np.ndarray,
     coefficients: np.ndarray,
     occupancies: np.ndarray,
     types: list[str],
     labels: list[str],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fix arbitrary intra-atom rotations within same-atom lone-pair/Rydberg sets.
-
-    Two SCF runs that agree to 1e-14 in energy and density can produce an atom's
-    Rydberg orbitals (and multiple lone pairs on one atom) rotated arbitrarily
-    within their own span.  Diagonalising the Fock matrix *globally* across all
-    donors or all acceptors would destroy localisation, mix bonds with lone
-    pairs and antibonds with Rydbergs, and scramble orbital labels and molecular
-    symmetry.
-
-    Instead, we diagonalise the Fock matrix strictly within each same-atom,
-    same-type block (e.g. all Rydbergs on O1, or all lone pairs on O1).  Every
-    rotated orbital keeps its exact atom label and type, bonds and antibonds
-    remain untouched, and the resulting E(2) is both physically localised and
-    reproducible across runs.
-    """
+    """Fix arbitrary intra-atom rotations within same-atom lone-pair/Rydberg sets."""
     adapted = coefficients.copy()
     adapted_occ = occupancies.copy()
 
@@ -128,9 +111,6 @@ def _fock_adapt_same_atom_blocks(
         return adapted, adapted_occ
 
     overlap = np.asarray(mf.get_ovlp(), dtype=float)
-    dm = np.asarray(mf.make_rdm1(), dtype=float)
-    if dm.ndim == 3:
-        dm = dm[0] + dm[1]
     sds = overlap @ dm @ overlap
 
     for idxs in multi_groups:
@@ -145,24 +125,25 @@ def _fock_adapt_same_atom_blocks(
     return adapted, adapted_occ
 
 
-def compute(
+def _compute_channel(
     mf,
     atoms: list[dict],
+    fock: np.ndarray,
+    dm: np.ndarray,
     *,
-    kind: str = "clpo",
-    threshold_kcal: float = _DEFAULT_THRESHOLD_KCAL,
-    max_interactions: int = _DEFAULT_MAX_INTERACTIONS,
-) -> dict:
-    """E(2) for every donor-acceptor pair of a converged mean field.
-
-    ``kind`` selects the Lewis orbital set from ``localized_orbitals``:
-    ``"clpo"`` for the chemist's orbitals, which keep lone pairs on their own
-    atom, or ``"lpo"`` for the plain ones.  ``threshold_kcal`` is the smallest
-    interaction, in kcal/mol, that is listed.
-    """
-    fock = _symmetrised_fock(mf)
-
-    orbitals = localized_orbitals.lewis_orbitals(mf, atoms, kind=kind)
+    kind: str,
+    spin_tag: str | None,
+    max_occ: float,
+    index_offset: int,
+    threshold_kcal: float,
+) -> tuple[str, int, int, float, list[dict], list[dict]]:
+    """Compute E(2) for a single spin channel (closed-shell, α, or β)."""
+    orbitals = localized_orbitals.lewis_orbitals(
+        mf,
+        atoms,
+        kind=kind,
+        spin_density=(dm if spin_tag is not None else None),
+    )
     if orbitals is None:
         raise ValueError(
             "the Lewis orbital analysis could not run for this wavefunction, "
@@ -171,22 +152,22 @@ def compute(
 
     raw_coefficients = np.asarray(orbitals["coefficients"], dtype=float)
     raw_occupancies = np.asarray(orbitals["occupancies"], dtype=float)
+    if spin_tag is not None:
+        # lewis_orbitals scaled spin_density by 2.0 so thresholds work; rescale back to [0, 1].
+        raw_occupancies = raw_occupancies * 0.5
+
     types = list(orbitals["types"])
-    labels = list(orbitals["labels"])
+    base_labels = list(orbitals["labels"])
+    labels = [f"{lbl} ({spin_tag})" for lbl in base_labels] if spin_tag else base_labels
 
     coefficients, occupancies = _fock_adapt_same_atom_blocks(
-        mf, fock, raw_coefficients, raw_occupancies, types, labels
+        mf, fock, dm, raw_coefficients, raw_occupancies, types, base_labels
     )
 
     donor_indices = [i for i, t in enumerate(types) if t in _DONOR_TYPES]
     acceptor_indices = [i for i, t in enumerate(types) if t in _ACCEPTOR_TYPES]
-    if not donor_indices:
-        raise ValueError("no filled orbitals were found to donate electron density")
-    if not acceptor_indices:
-        raise ValueError(
-            "no empty orbitals were found to accept electron density; a larger "
-            "basis set is needed for an E(2) analysis"
-        )
+    if not donor_indices or not acceptor_indices:
+        return orbitals["kind"], len(donor_indices), len(acceptor_indices), 0.0, [], []
 
     diagonal = np.einsum("ij,ij->j", coefficients, fock @ coefficients)
     donors = coefficients[:, donor_indices]
@@ -194,40 +175,31 @@ def compute(
     donor_energy = diagonal[donor_indices]
     acceptor_energy = diagonal[acceptor_indices]
 
-    # The block between the two sets is the coupling.  Both sets are orthonormal
-    # and they are orthogonal to each other, so this element is the interaction
-    # and not partly an overlap of the two spaces.
     coupling = donors.T @ fock @ acceptors
     gap = acceptor_energy[None, :] - donor_energy[:, None]
 
-    # E(2) = -n_i |F_ij|^2 / (eps_j - eps_i).  Only pairs with the acceptor
-    # above the donor are included: the opposite ordering would describe
-    # density flowing uphill, which the second-order series does not contain.
     uphill = gap <= 0.0
     safe_gap = np.where(uphill, np.inf, gap)
-    donor_occupancy = np.clip(occupancies[donor_indices], 0.0, 2.0)
+    donor_occupancy = np.clip(occupancies[donor_indices], 0.0, max_occ)
     energy = -donor_occupancy[:, None] * coupling ** 2 / safe_gap
     energy = np.where(uphill, 0.0, energy)
 
-    # Every pair contributes to the total, including those too weak to list.
     total = float(energy.sum())
-
     energy_kcal = energy * HARTREE_TO_KCAL
     flat_order = np.argsort(np.abs(energy_kcal).ravel())[::-1]
-    interactions = []
+
+    interactions: list[dict] = []
     for flat in flat_order:
         donor_local, acceptor_local = divmod(int(flat), energy.shape[1])
         value = float(energy[donor_local, acceptor_local])
         if abs(float(energy_kcal[donor_local, acceptor_local])) < threshold_kcal:
             break
-        if len(interactions) >= max_interactions:
-            break
         donor_global = donor_indices[donor_local]
         acceptor_global = acceptor_indices[acceptor_local]
         interactions.append(
             {
-                "donor": donor_global,
-                "acceptor": acceptor_global,
+                "donor": index_offset + donor_global,
+                "acceptor": index_offset + acceptor_global,
                 "donorLabel": labels[donor_global],
                 "acceptorLabel": labels[acceptor_global],
                 "donorType": types[donor_global],
@@ -242,28 +214,111 @@ def compute(
             }
         )
 
+    orb_list = [
+        {
+            "index": index_offset + i,
+            "label": labels[i],
+            "type": types[i],
+            "occupancy": round(float(occupancies[i]), 6),
+            "energy": round(float(diagonal[i]), 8),
+        }
+        for i in range(len(types))
+    ]
+    return orbitals["kind"], len(donor_indices), len(acceptor_indices), total, interactions, orb_list
+
+
+def compute(
+    mf,
+    atoms: list[dict],
+    *,
+    kind: str = "clpo",
+    threshold_kcal: float = _DEFAULT_THRESHOLD_KCAL,
+    max_interactions: int = _DEFAULT_MAX_INTERACTIONS,
+) -> dict:
+    """E(2) for every donor-acceptor pair of a converged mean field.
+
+    Supports both closed-shell (RHF/RKS) and open-shell (UHF/UKS/ROHF/ROKS)
+    wavefunctions.
+    """
+    is_open, focks, dms = _extract_fock_and_density(mf)
+
+    if not is_open:
+        orb_kind, n_don, n_acc, total, interactions, orb_list = _compute_channel(
+            mf,
+            atoms,
+            focks[0],
+            dms[0],
+            kind=kind,
+            spin_tag=None,
+            max_occ=2.0,
+            index_offset=0,
+            threshold_kcal=threshold_kcal,
+        )
+        if n_don == 0:
+            raise ValueError("no filled orbitals were found to donate electron density")
+        if n_acc == 0:
+            raise ValueError(
+                "no empty orbitals were found to accept electron density; a larger "
+                "basis set is needed for an E(2) analysis"
+            )
+        interactions = interactions[:max_interactions]
+        method_note = (
+            f"second-order perturbation energies (E(2)) from {orb_kind} "
+            f"Lewis orbitals (JANPA 2.02 port)"
+        )
+    else:
+        orb_kind_a, n_don_a, n_acc_a, tot_a, inter_a, orbs_a = _compute_channel(
+            mf,
+            atoms,
+            focks[0],
+            dms[0],
+            kind=kind,
+            spin_tag="α",
+            max_occ=1.0,
+            index_offset=0,
+            threshold_kcal=threshold_kcal,
+        )
+        orb_kind_b, n_don_b, n_acc_b, tot_b, inter_b, orbs_b = _compute_channel(
+            mf,
+            atoms,
+            focks[1],
+            dms[1],
+            kind=kind,
+            spin_tag="β",
+            max_occ=1.0,
+            index_offset=len(orbs_a),
+            threshold_kcal=threshold_kcal,
+        )
+        orb_kind = orb_kind_a
+        n_don = n_don_a + n_don_b
+        n_acc = n_acc_a + n_acc_b
+        if n_don == 0:
+            raise ValueError("no filled orbitals were found to donate electron density")
+        if n_acc == 0:
+            raise ValueError(
+                "no empty orbitals were found to accept electron density; a larger "
+                "basis set is needed for an E(2) analysis"
+            )
+        total = tot_a + tot_b
+        interactions = sorted(
+            inter_a + inter_b, key=lambda x: abs(x["energyKcal"]), reverse=True
+        )[:max_interactions]
+        orb_list = orbs_a + orbs_b
+        method_note = (
+            f"open-shell α/β second-order perturbation energies (E(2)) from {orb_kind} "
+            f"Lewis orbitals (JANPA 2.02 port)"
+        )
+
     return {
         "ok": True,
-        "kind": orbitals["kind"],
-        "donorCount": len(donor_indices),
-        "acceptorCount": len(acceptor_indices),
+        "kind": orb_kind,
+        "donorCount": n_don,
+        "acceptorCount": n_acc,
         "totalStabilization": round(total, 10),
         "totalStabilizationKcal": round(total * HARTREE_TO_KCAL, 6),
         "interactionCount": len(interactions),
         "thresholdKcal": threshold_kcal,
         "interactions": interactions,
-        "orbitals": [
-            {
-                "index": i,
-                "label": labels[i],
-                "type": types[i],
-                "occupancy": round(float(occupancies[i]), 6),
-                "energy": round(float(diagonal[i]), 8),
-            }
-            for i in range(len(types))
-        ],
-        "analysisMethod": (
-            f"second-order perturbation energies (E(2)) from {orbitals['kind']} "
-            f"Lewis orbitals (JANPA 2.02 port)"
-        ),
+        "orbitals": orb_list,
+        "analysisMethod": method_note,
     }

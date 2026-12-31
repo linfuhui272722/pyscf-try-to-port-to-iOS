@@ -264,7 +264,11 @@ def _optimise(
 
 
 def lewis_orbitals(
-    mf, atoms: list[dict], *, kind: str = "clpo"
+    mf,
+    atoms: list[dict],
+    *,
+    kind: str = "clpo",
+    spin_density: np.ndarray | None = None,
 ) -> dict[str, Any] | None:
     """The LPO/CLPO orbitals as coefficient vectors, for further analysis.
 
@@ -288,7 +292,12 @@ def lewis_orbitals(
     try:
         mol = mf.mol
         layout = _BasisLayout(mol)
-        overlap, _density, sds = _density_matrices(mf)
+        if spin_density is not None:
+            overlap = np.asarray(mf.get_ovlp(), dtype=float)
+            dm_scaled = 2.0 * np.asarray(spin_density, dtype=float)
+            sds = overlap @ dm_scaled @ overlap
+        else:
+            overlap, _density, sds = _density_matrices(mf)
         basis = _build_naos(mol, overlap, sds, layout)
         if len(atoms) != mol.natm:
             return None
