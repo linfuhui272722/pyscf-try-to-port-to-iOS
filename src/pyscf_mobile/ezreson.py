@@ -35,7 +35,6 @@ import math
 from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize
 
 from . import core_orbitals, geometry
 from .natural_orbitals import _BasisLayout, _build_naos, _density_matrices
@@ -102,12 +101,13 @@ def _solve_simplex_qp(
 ) -> np.ndarray:
     """Solve min_{w in simplex} 0.5 w^T G w - b^T w + reg * KL(w || q).
 
-    Uses relative entropy (KL divergence) toward the multiplicity-weighted
-    N-electron Slater-projection prior q_k proportional to m_k * |<Psi|Phi_k>|^2
-    in log-odds coordinates via L-BFGS-B. Strictly convex on the simplex,
-    preserving exact point-group symmetry, eliminating pure-quadratic inflation
-    of high-energy structures at w -> 0, and recovering exact independent-plane
-    statistics along 1-RDM linear degeneracies (e.g. N2O, SCN-, CO2, N3-).
+    Solves the exact unconstrained Fenchel dual in spectral coordinates y in R^r
+    (where G = X^T X, r = rank(G) <= n):
+        min_y  0.5 ||y||^2 + reg * logsumexp(log_q + (b - X^T y) / reg)
+    via damped Newton's method. The dual objective is 1-strongly convex and
+    C^infty smooth on all of R^r (Hessian >= I_r everywhere), eliminating all
+    softmax/boundary saddle traps and converging quadratically to the exact
+    global optimum while preserving exact point-group symmetry.
     """
     n = len(b_vec)
     if n == 0:
@@ -124,39 +124,57 @@ def _solve_simplex_qp(
         lp = np.clip(lp, -30.0, 0.0)
         log_q = lp - float(np.log(np.sum(np.exp(lp))))
 
-    def _softmax(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        u = np.clip(z, -60.0, 60.0) + log_q
-        u_max = float(np.max(u))
-        ex = np.exp(u - u_max)
-        z_sum = float(np.sum(ex))
-        w = ex / z_sum
-        log_w_over_q = np.clip(z, -60.0, 60.0) - (u_max + float(np.log(z_sum)))
-        return w, log_w_over_q
+    evals, evecs = np.linalg.eigh(g_sym)
+    keep = evals > 1e-12 * max(float(np.max(evals)), 1.0)
+    if not np.any(keep):
+        u = log_q + b_vec / reg
+        u -= float(np.max(u))
+        w = np.exp(u)
+        return w / float(np.sum(w))
 
-    def _obj(z: np.ndarray) -> float:
-        w, log_w_over_q = _softmax(z)
-        gw = g_sym @ w
-        gauge = 1e-8 * float(np.sum(z) ** 2)
-        return 0.5 * float(w @ gw) - float(b_vec @ w) + reg * float(np.sum(w * log_w_over_q)) + gauge
+    x_mat = (np.sqrt(evals[keep])[:, None]) * evecs[:, keep].T
+    r = x_mat.shape[0]
+    inv_reg = 1.0 / reg
 
-    def _grad(z: np.ndarray) -> np.ndarray:
-        w, log_w_over_q = _softmax(z)
-        gw = g_sym @ w
-        g_w = gw - b_vec + reg * (log_w_over_q + 1.0)
-        g_z = w * (g_w - float(w @ g_w))
-        return g_z + 2e-8 * float(np.sum(z))
+    def _eval(y: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        logits = log_q + (b_vec - x_mat.T @ y) * inv_reg
+        m = float(np.max(logits))
+        ex = np.exp(logits - m)
+        s = float(np.sum(ex))
+        w_cur = ex / s
+        phi_cur = 0.5 * float(y @ y) + reg * (m + float(np.log(s)))
+        grad_cur = y - x_mat @ w_cur
+        return phi_cur, grad_cur, w_cur
 
-    res = minimize(
-        _obj,
-        np.zeros(n, dtype=float),
-        jac=_grad,
-        method="BFGS",
-        options={"gtol": 1e-10, "maxiter": 600},
-    )
-    u = np.asarray(res.x, dtype=float) + log_q
-    u = u - float(np.max(u))
-    w = np.exp(u)
-    w = w / float(np.sum(w))
+    y = x_mat @ np.exp(log_q)
+    phi, grad, w = _eval(y)
+
+    for _ in range(80):
+        gnorm = float(np.linalg.norm(grad))
+        if gnorm < 1e-12:
+            break
+        xw = x_mat @ w
+        hess = np.eye(r, dtype=float) + inv_reg * ((x_mat * w[None, :]) @ x_mat.T - np.outer(xw, xw))
+        try:
+            dy = -np.linalg.solve(hess, grad)
+        except np.linalg.LinAlgError:
+            dy = -grad
+        slope = float(grad @ dy)
+        if slope >= 0.0:
+            dy = -grad
+            slope = -gnorm * gnorm
+
+        alpha = 1.0
+        for _ in range(30):
+            y_try = y + alpha * dy
+            phi_try, grad_try, w_try = _eval(y_try)
+            if phi_try <= phi + 1e-4 * alpha * slope:
+                y, phi, grad, w = y_try, phi_try, grad_try, w_try
+                break
+            alpha *= 0.5
+        else:
+            break
+
     w[w < 1e-9] = 0.0
     total = float(np.sum(w))
     return w / total if total > 1e-12 else np.exp(log_q)
@@ -367,9 +385,16 @@ def _classify_edge_options(
             if w < 0.85:
                 opts = [1, 2, 0] if n_to_p else [1, 0]
             elif w < 1.05:
-                # General n -> pi* or n -> empty-p lone-pair pi donation
+                # General n -> pi*, n -> empty-p, or pi -> pi* conjugation across a single bond
+                pi_to_pi = (
+                    caps[i] >= 4
+                    and caps[j] >= 4
+                    and max_w_incident[i] >= 1.15
+                    and max_w_incident[j] >= 1.15
+                )
                 n_to_pi = (
                     n_to_p
+                    or pi_to_pi
                     or (max_w_incident[i] >= 1.15 and _has_lp_donor(j))
                     or (max_w_incident[j] >= 1.15 and _has_lp_donor(i))
                 )
@@ -1124,7 +1149,7 @@ def compute(
             val_e[a] - sum(bo for (i, j), bo in top_s["bo"].items() if i == a or j == a) - 2 * top_s["lp"].get(a, 0)
             for a in active_atoms
         ]
-        if top_s["weight"] >= 0.96 and res["best_nl_electrons"] < 0.35 and all(q == 0 for q in top_q):
+        if top_s["weight"] >= 0.995 and res["best_nl_electrons"] < 0.35 and all(q == 0 for q in top_q):
             raise ValueError(
                 f"当前分子由单一经典 Lewis 结构主导（权重 {top_s['weight'] * 100:.1f}%，无显著多结构共振），"
                 "可查看上方 E(2) 分析弱超共轭相互作用。"
