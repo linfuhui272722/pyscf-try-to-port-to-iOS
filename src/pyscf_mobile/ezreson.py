@@ -535,9 +535,12 @@ def _run_nrt_spin_channel(
             for lp in range(lo_lp, hi_lp + 1):
                 if not is_single_spin:
                     q = val_e[a] - deg_map[a] - 2 * lp
-                    # Octet-aware polarity consistency: electronegative atoms do not form
-                    # positively charged incomplete-octet (sextet) species.
-                    if q > 0 and (deg_map[a] + lp < caps[a]) and q_nao[a] < -0.15:
+                    # Octet-aware polarity consistency: electronegative lone-pair heteroatoms
+                    # (N, O, F, Cl, ...) do not form positively charged incomplete-octet
+                    # (sextet) species, whereas carbon (val_e == 4) readily forms carbocation
+                    # sextet resonance contributors (e.g. 1,3-butadiene -CH2-CH=CH-CH2+ or
+                    # benzene dipolar C+-C-) even when C-H bond polarity makes q_nao(C) < -0.15.
+                    if q > 0 and val_e[a] >= 5 and (deg_map[a] + lp < caps[a]) and q_nao[a] < -0.15:
                         continue
                     # Block unphysical lone-pair anions on electropositive centers,
                     # while allowing coordinate-bond octet completion with lp == 0
