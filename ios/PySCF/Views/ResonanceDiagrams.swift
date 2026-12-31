@@ -396,7 +396,9 @@ struct ResonanceStructureCarousel: View {
     @State private var selectedIndex: Int? = nil
 
     private var featured: [ResonanceStructure] {
-        Array(result.structures.prefix(12))
+        let significant = result.structures.filter { $0.weightPercent >= 0.5 }
+        let base = significant.isEmpty ? Array(result.structures.prefix(3)) : significant
+        return Array(base.prefix(12))
     }
 
     private var isZoomPresented: Binding<Bool> {

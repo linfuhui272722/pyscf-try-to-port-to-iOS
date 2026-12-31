@@ -519,26 +519,6 @@ def _run_nrt_spin_channel(
 
         _bt_lp(0, lp_needed, {})
 
-    # General Lewis octet-completeness principle (closed-shell main-group):
-    # If at least one enumerated structure gives every octet-requiring active atom
-    # (p-block with >= 4 valence electrons, excluding electron-deficient Be/B/Al)
-    # a complete valence shell (bonds + lone pairs >= 4), prefer complete-octet
-    # structures over sextet/incomplete-octet forms (e.g. S-C+=N- in SCN-).
-    if not is_single_spin and structs:
-        octet_atoms = [a for a in active_atoms if caps[a] == 4 and val_e[a] >= 4]
-        if octet_atoms:
-            def _is_full_octet(item: tuple[dict[tuple[int, int], int], dict[int, int]]) -> bool:
-                bo_d, lp_d = item
-                for a in octet_atoms:
-                    deg_a = sum(bo for (i, j), bo in bo_d.items() if i == a or j == a)
-                    if deg_a + lp_d.get(a, 0) < 4:
-                        return False
-                return True
-
-            octet_structs = [s for s in structs if _is_full_octet(s)]
-            if octet_structs:
-                structs = octet_structs
-
     total_enumerated = len(structs)
     if not structs:
         return {
