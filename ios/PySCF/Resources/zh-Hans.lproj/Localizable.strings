@@ -346,3 +346,29 @@
 "editor.done" = "完成";
 "editor.cancel" = "取消";
 "editor.apply" = "应用";
+
+/* Continuum solvation (ddCOSMO) */
+"builder.solvent" = "溶剂环境";
+"builder.solvent.customEps" = "介电常数 ε";
+"builder.solvent.blurb" = "连续介质溶剂化模型（ddCOSMO）。固体介质预设通过静态介电常数 ε 近似模拟晶体、聚合物或蛋白内部的静电环境。";
+"builder.solvent.gas" = "气相（真空）";
+"builder.solvent.water" = "水（ε = 78.36）";
+"builder.solvent.dmso" = "二甲基亚砜 DMSO（ε = 46.83）";
+"builder.solvent.dmf" = "DMF（ε = 37.22）";
+"builder.solvent.acetonitrile" = "乙腈 MeCN（ε = 35.69）";
+"builder.solvent.methanol" = "甲醇（ε = 32.61）";
+"builder.solvent.ethanol" = "乙醇（ε = 24.85）";
+"builder.solvent.acetone" = "丙酮（ε = 20.49）";
+"builder.solvent.dcm" = "二氯甲烷 DCM（ε = 8.93）";
+"builder.solvent.thf" = "四氢呋喃 THF（ε = 7.43）";
+"builder.solvent.chloroform" = "氯仿（ε = 4.71）";
+"builder.solvent.diethylEther" = "乙醚（ε = 4.24）";
+"builder.solvent.toluene" = "甲苯（ε = 2.37）";
+"builder.solvent.hexane" = "正己烷（ε = 1.88）";
+"builder.solvent.solidNonpolar" = "固体介质：非极性晶体 / 聚合物（ε = 2.3）";
+"builder.solvent.solidCrystal" = "固体介质：分子晶体 / 蛋白内部（ε = 4.0）";
+"builder.solvent.solidPolar" = "固体介质：极性固体 / 玻璃（ε = 10.0）";
+"builder.solvent.custom" = "自定义介电常数（ε）";
+"results.solvent" = "溶剂环境";
+"results.solventEnergy" = "溶剂化能";
+"results.solvent.value" = "%@（%@，ε = %.2f）";

@@ -213,6 +213,21 @@ final class AppModel: ObservableObject {
     @Published var functional: String = "b3lyp"
     @Published var charge: Int = 0
     @Published var spin: Int = 0
+    @Published var solvent: SolventChoice = .gas
+    @Published var customSolventEps: Double = 4.0
+
+    var activeSolventKey: String? {
+        guard !isPeriodic, solvent != .gas else { return nil }
+        return solvent.rawValue
+    }
+
+    var activeSolventEps: Double? {
+        guard !isPeriodic, solvent != .gas else { return nil }
+        if solvent == .custom {
+            return max(1.05, customSolventEps)
+        }
+        return solvent.defaultEps
+    }
 
     // MARK: - Periodic boundary conditions
 
@@ -907,13 +922,15 @@ final class AppModel: ObservableObject {
                     atoms: spec, method: spin > 0 ? "ROHF" : "RHF",
                     basis: runBasis, charge: charge, spin: spin, include: include,
                     lattice: lattice, latticeUnit: "Angstrom",
-                    dimension: dim, kmesh: mesh)
+                    dimension: dim, kmesh: mesh,
+                    solvent: activeSolventKey, solventEps: activeSolventEps)
             case .dft:
                 output = try await engine.dft(
                     atoms: spec, functional: functional, basis: runBasis,
                     charge: charge, spin: spin, include: include,
                     lattice: lattice, latticeUnit: "Angstrom",
-                    dimension: dim, kmesh: mesh)
+                    dimension: dim, kmesh: mesh,
+                    solvent: activeSolventKey, solventEps: activeSolventEps)
             case .optimise:
                 // Geometry relaxation returns its own payload (coordinates,
                 // trajectory) and its panel shows no orbital data, so it is
@@ -924,11 +941,13 @@ final class AppModel: ObservableObject {
             case .mp2:
                 output = try await engine.mp2(
                     atoms: spec, reference: spin > 0 ? "ROHF" : "RHF",
-                    basis: basis, charge: charge, spin: spin, include: include)
+                    basis: basis, charge: charge, spin: spin, include: include,
+                    solvent: activeSolventKey, solventEps: activeSolventEps)
             case .ccsd:
                 output = try await engine.ccsd(
                     atoms: spec, reference: spin > 0 ? "ROHF" : "RHF",
-                    basis: basis, charge: charge, spin: spin, include: include)
+                    basis: basis, charge: charge, spin: spin, include: include,
+                    solvent: activeSolventKey, solventEps: activeSolventEps)
             }
             result = output
             scan = nil
@@ -1021,7 +1040,9 @@ final class AppModel: ObservableObject {
                 xc: functional,
                 charge: charge,
                 spin: spin,
-                kind: chosen)
+                kind: chosen,
+                solvent: activeSolventKey,
+                solventEps: activeSolventEps)
             guard token == perturbationRequestToken else { return }
             perturbation = output
             log("E(2) over \(chosen.uppercased()): "
@@ -1067,7 +1088,9 @@ final class AppModel: ObservableObject {
                 charge: charge,
                 spin: spin,
                 mode: chosenMode,
-                weightScheme: chosenScheme)
+                weightScheme: chosenScheme,
+                solvent: activeSolventKey,
+                solventEps: activeSolventEps)
             guard token == resonanceRequestToken else { return }
             resonance = output
             log("EzReson (\(output.mode)/\(output.weightScheme)): "
@@ -1129,7 +1152,9 @@ final class AppModel: ObservableObject {
                 xc: functional,
                 charge: charge,
                 spin: spin,
-                isovalue: isovalueFraction)
+                isovalue: isovalueFraction,
+                solvent: activeSolventKey,
+                solventEps: activeSolventEps)
             guard token == orbitalRequestToken else { return }
             orbitalSource = chosen
             viewedOrbital = index
@@ -1218,7 +1243,9 @@ final class AppModel: ObservableObject {
                 xc: functional,
                 charge: charge,
                 spin: spin,
-                level: densityLevel)
+                level: densityLevel,
+                solvent: activeSolventKey,
+                solventEps: activeSolventEps)
             guard token == densityRequestToken else { return }
             densitySurface = surface
             if !surface.hasGeometry {
@@ -1271,7 +1298,8 @@ final class AppModel: ObservableObject {
             let output = try await engine.bondScan(
                 atoms: atomSpec, i: scanI, j: scanJ,
                 method: spin > 0 ? "ROHF" : "RHF", basis: basis,
-                charge: charge, spin: spin)
+                charge: charge, spin: spin,
+                solvent: activeSolventKey, solventEps: activeSolventEps)
             scan = output
             optimisation = nil
             screen = .results
@@ -1321,7 +1349,9 @@ final class AppModel: ObservableObject {
                 lattice: lattice,
                 latticeUnit: "Angstrom",
                 dimension: dim,
-                kmesh: mesh)
+                kmesh: mesh,
+                solvent: activeSolventKey,
+                solventEps: activeSolventEps)
             optimisation = output
             scan = nil
             logText = output.log

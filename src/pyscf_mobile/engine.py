@@ -894,6 +894,70 @@ def _make_cell_method(cell, method: str, xc: str, params: dict, kpts):
     return mf
 
 
+# Static dielectric constants (eps at 298 K) for continuum solvation (ddCOSMO).
+# Covers water, common organic solvents, and solid-state / crystal dielectric media.
+SOLVENTS: dict[str, float] = {
+    "water": 78.3553,
+    "dmso": 46.826,
+    "dmf": 37.219,
+    "acetonitrile": 35.688,
+    "methanol": 32.613,
+    "ethanol": 24.852,
+    "acetone": 20.493,
+    "dcm": 8.93,
+    "thf": 7.4257,
+    "chloroform": 4.7113,
+    "diethyl_ether": 4.2400,
+    "toluene": 2.3741,
+    "hexane": 1.8819,
+    "solid_nonpolar": 2.3,
+    "solid_crystal": 4.0,
+    "solid_polar": 10.0,
+}
+
+
+def _resolve_solvent(params: dict | None) -> tuple[str | None, float | None]:
+    """Return ``(solvent_key, eps)`` for ddCOSMO, or ``(None, None)`` for gas phase."""
+    if not params:
+        return None, None
+    raw_name = params.get("solvent")
+    raw_eps = params.get("solventEps")
+    name = str(raw_name).strip().lower() if raw_name is not None else ""
+    if name in ("", "none", "gas", "vacuum"):
+        if raw_eps is not None:
+            eps = float(raw_eps)
+            if eps > 1.0:
+                return "custom", eps
+        return None, None
+    if name == "custom":
+        if raw_eps is None:
+            raise ValueError("custom solvent requires solventEps > 1.0")
+        eps = float(raw_eps)
+        if not np.isfinite(eps) or eps <= 1.0:
+            return None, None
+        return "custom", eps
+    if name not in SOLVENTS:
+        raise ValueError(f"unsupported solvent: {raw_name}")
+    eps = float(raw_eps) if raw_eps is not None else SOLVENTS[name]
+    if not np.isfinite(eps) or eps <= 1.0:
+        return None, None
+    return name, eps
+
+
+def _solvent_payload(mf, params: dict | None = None) -> dict | None:
+    """Summary of the active continuum solvent model attached to ``mf``."""
+    sol = getattr(mf, "with_solvent", None)
+    if sol is None:
+        return None
+    name, _eps = _resolve_solvent(params)
+    return {
+        "model": "ddCOSMO",
+        "name": name or "custom",
+        "eps": round(float(getattr(sol, "eps", 1.0)), 4),
+        "energy": round(float(getattr(sol, "e", 0.0) or 0.0), 10),
+    }
+
+
 def _make_method(mol, method: str, xc: str, params: dict):
     method = method.upper()
     if method == "RHF":
@@ -929,6 +993,11 @@ def _make_method(mol, method: str, xc: str, params: dict):
     # result. See DEFAULT_MAX_MEMORY_MB for why the ceiling is what it is.
     if hasattr(mf, "max_memory"):
         mf.max_memory = float(params.get("maxMemory", DEFAULT_MAX_MEMORY_MB))
+    _sol_name, _sol_eps = _resolve_solvent(params)
+    if _sol_eps is not None:
+        mf = mf.ddCOSMO()
+        mf.with_solvent.eps = float(_sol_eps)
+        mf.with_solvent.verbose = 0
     return mf
 
 
@@ -943,6 +1012,9 @@ def _finalise(mf, atoms, method, basis, wall_ms, log, include, localization=None
         "wallTimeMs": round(wall_ms, 3),
         "log": log[-4000:],
     }
+    sol_info = _solvent_payload(mf, params)
+    if sol_info is not None:
+        result["solvent"] = sol_info
     result.update(_electronic_structure(mf, atoms, include, localization, params))
     return result
 
@@ -1128,9 +1200,11 @@ def _run_mean_field(params: dict, dm0=None):
     # be running when the process dies, so it is bracketed in the log.  Written
     # before the call: if it never returns, this line is the last one.
     logger = get_logger()
+    _sol_name, _sol_eps = (None, None) if periodic_run else _resolve_solvent(params)
     logger.write(
         f"scf: starting {method}/{basis} xc={xc} natm={len(atoms)} "
         f"periodic={periodic_run} kmesh={periodic.kmesh_from_params(params) if periodic_run else None} "
+        f"solvent={f'{_sol_name}({_sol_eps})' if _sol_eps is not None else 'gas'} "
         f"grid={params.get('gridLevel')} dm0={'yes' if dm0 is not None else 'no'}; {crash_probe()}",
         tag="scf",
     )
@@ -1539,6 +1613,7 @@ def run_geometry_optimisation(params: dict) -> dict:
         "convTolGrad": conv_tol_grad,
         "gridLevel": production_level if is_dft else None,
         "relaxGridLevel": relax_level if is_dft else None,
+        "solvent": _solvent_payload(mf, params) if not periodic_run else None,
         "optimisedAtoms": optimised_spec,
         "atoms": [
             {"element": a["element"], "z": a["z"], "xyz": [round(float(v), 8) for v in a["xyz"]]}

@@ -1259,6 +1259,7 @@ struct ScfResult {
     /// is the statement and the cell is the data.
     var periodic: Bool
     var cell: CellDescription?
+    var solvent: SolventSummary?
     /// Set when a population analysis is deliberately not computed for a cell,
     /// so the panel can say why rather than showing zeroes.
     var populationUnavailable: String?
@@ -1330,6 +1331,7 @@ struct ScfResult {
             .map(OrbitalCompositions.init)
         periodic = json.value("periodic") as Bool? ?? false
         cell = json.object("cell").map(CellDescription.init)
+        solvent = json.object("solvent").map(SolventSummary.init)
         populationUnavailable = json.value("populationUnavailable") as String?
     }
 }
@@ -1415,6 +1417,7 @@ struct OptimisationResult {
     var log: String
     var periodic: Bool
     var cell: CellDescription?
+    var solvent: SolventSummary?
     var gradientMethod: String?
 
     /// The engine's response, verbatim. See ``ScfResult/json``.
@@ -1446,6 +1449,7 @@ struct OptimisationResult {
         log = json.value("log") as String? ?? ""
         periodic = json.value("periodic") as Bool? ?? false
         cell = json.object("cell").map(CellDescription.init)
+        solvent = json.object("solvent").map(SolventSummary.init)
         gradientMethod = json.value("gradientMethod") as String?
     }
 }
@@ -1832,4 +1836,99 @@ struct ResonanceResult {
         bondOrders = json.objects("bondOrders").map(ResonanceBondOrder.init)
         wallTimeMs = json.number("wallTimeMs") ?? 0
     }
+}
+
+
+// MARK: - Continuum solvation (ddCOSMO)
+
+enum SolventChoice: String, CaseIterable, Identifiable {
+    case gas = "gas"
+    case water = "water"
+    case dmso = "dmso"
+    case dmf = "dmf"
+    case acetonitrile = "acetonitrile"
+    case methanol = "methanol"
+    case ethanol = "ethanol"
+    case acetone = "acetone"
+    case dcm = "dcm"
+    case thf = "thf"
+    case chloroform = "chloroform"
+    case diethylEther = "diethyl_ether"
+    case toluene = "toluene"
+    case hexane = "hexane"
+    case solidNonpolar = "solid_nonpolar"
+    case solidCrystal = "solid_crystal"
+    case solidPolar = "solid_polar"
+    case custom = "custom"
+
+    var id: String { rawValue }
+
+    var defaultEps: Double? {
+        switch self {
+        case .gas: return nil
+        case .water: return 78.3553
+        case .dmso: return 46.826
+        case .dmf: return 37.219
+        case .acetonitrile: return 35.688
+        case .methanol: return 32.613
+        case .ethanol: return 24.852
+        case .acetone: return 20.493
+        case .dcm: return 8.93
+        case .thf: return 7.4257
+        case .chloroform: return 4.7113
+        case .diethylEther: return 4.2400
+        case .toluene: return 2.3741
+        case .hexane: return 1.8819
+        case .solidNonpolar: return 2.3
+        case .solidCrystal: return 4.0
+        case .solidPolar: return 10.0
+        case .custom: return nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .gas: return L("builder.solvent.gas")
+        case .water: return L("builder.solvent.water")
+        case .dmso: return L("builder.solvent.dmso")
+        case .dmf: return L("builder.solvent.dmf")
+        case .acetonitrile: return L("builder.solvent.acetonitrile")
+        case .methanol: return L("builder.solvent.methanol")
+        case .ethanol: return L("builder.solvent.ethanol")
+        case .acetone: return L("builder.solvent.acetone")
+        case .dcm: return L("builder.solvent.dcm")
+        case .thf: return L("builder.solvent.thf")
+        case .chloroform: return L("builder.solvent.chloroform")
+        case .diethylEther: return L("builder.solvent.diethylEther")
+        case .toluene: return L("builder.solvent.toluene")
+        case .hexane: return L("builder.solvent.hexane")
+        case .solidNonpolar: return L("builder.solvent.solidNonpolar")
+        case .solidCrystal: return L("builder.solvent.solidCrystal")
+        case .solidPolar: return L("builder.solvent.solidPolar")
+        case .custom: return L("builder.solvent.custom")
+        }
+    }
+
+    static func displayName(forKey key: String) -> String {
+        if let choice = SolventChoice(rawValue: key) {
+            return choice.label
+        }
+        return key
+    }
+}
+
+struct SolventSummary: Hashable {
+    var model: String
+    var name: String
+    var eps: Double
+    var energy: Double
+
+    init(_ json: JSONObject) {
+        model = json.value("model") as String? ?? "ddCOSMO"
+        name = json.value("name") as String? ?? "custom"
+        eps = json.number("eps") ?? 1.0
+        energy = json.number("energy") ?? 0.0
+    }
+
+    var energyKcal: Double { energy * 627.509474 }
 }

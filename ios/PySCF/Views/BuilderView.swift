@@ -234,6 +234,36 @@ struct BuilderView: View {
     /// at its ten-child limit, and the pair reads as a unit — the warning only
     /// makes sense directly under both controls.
     @ViewBuilder
+    private var solventControls: some View {
+        if !model.isPeriodic {
+            Picker(L("builder.solvent"), selection: $model.solvent) {
+                ForEach(SolventChoice.allCases) { choice in
+                    Text(choice.label).tag(choice)
+                }
+            }
+            if model.solvent == .custom {
+                HStack {
+                    Text(L("builder.solvent.customEps"))
+                        .font(.callout)
+                    Spacer()
+                    TextField("4.0", value: $model.customSolventEps, format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 78)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            if model.solvent != .gas {
+                Text(L("builder.solvent.blurb"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var chargeSpinControls: some View {
         Stepper(LF("builder.charge", model.charge), value: $model.charge, in: -4...4)
         Stepper(LF("builder.spin", model.spin), value: $model.spin, in: 0...4)
@@ -277,6 +307,7 @@ struct BuilderView: View {
             }
 
             chargeSpinControls
+            solventControls
 
             if model.calculation == .optimise {
                 Stepper(LF("builder.maxSteps", model.maxOptimisationSteps),

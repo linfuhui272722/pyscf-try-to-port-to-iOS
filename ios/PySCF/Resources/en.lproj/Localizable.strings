@@ -346,3 +346,29 @@
 "editor.done" = "Done";
 "editor.cancel" = "Cancel";
 "editor.apply" = "Apply";
+
+/* Continuum solvation (ddCOSMO) */
+"builder.solvent" = "Solvent";
+"builder.solvent.customEps" = "Dielectric ε";
+"builder.solvent.blurb" = "Continuum solvation (ddCOSMO). Solid dielectric presets approximate crystal, polymer, or protein electrostatic environments via static permittivity ε.";
+"builder.solvent.gas" = "Gas phase (vacuum)";
+"builder.solvent.water" = "Water (ε = 78.36)";
+"builder.solvent.dmso" = "DMSO (ε = 46.83)";
+"builder.solvent.dmf" = "DMF (ε = 37.22)";
+"builder.solvent.acetonitrile" = "Acetonitrile (ε = 35.69)";
+"builder.solvent.methanol" = "Methanol (ε = 32.61)";
+"builder.solvent.ethanol" = "Ethanol (ε = 24.85)";
+"builder.solvent.acetone" = "Acetone (ε = 20.49)";
+"builder.solvent.dcm" = "Dichloromethane (ε = 8.93)";
+"builder.solvent.thf" = "THF (ε = 7.43)";
+"builder.solvent.chloroform" = "Chloroform (ε = 4.71)";
+"builder.solvent.diethylEther" = "Diethyl ether (ε = 4.24)";
+"builder.solvent.toluene" = "Toluene (ε = 2.37)";
+"builder.solvent.hexane" = "Hexane (ε = 1.88)";
+"builder.solvent.solidNonpolar" = "Solid: nonpolar crystal / polymer (ε = 2.3)";
+"builder.solvent.solidCrystal" = "Solid: molecular crystal / protein (ε = 4.0)";
+"builder.solvent.solidPolar" = "Solid: polar solid / glass (ε = 10.0)";
+"builder.solvent.custom" = "Custom dielectric (ε)";
+"results.solvent" = "Solvent";
+"results.solventEnergy" = "Solvation energy";
+"results.solvent.value" = "%@ (%@, ε = %.2f)";

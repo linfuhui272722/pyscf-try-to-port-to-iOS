@@ -85,6 +85,15 @@ struct ScfResultPanels: View {
             MetricRow(label: L("results.electrons"),
                       value: LF("results.electrons.value", result.nElectrons, result.nAlpha, result.nBeta))
             MetricRow(label: L("results.basisFunctions"), value: "\(result.nBasis)")
+            if let sol = result.solvent {
+                MetricRow(label: L("results.solvent"),
+                          value: LF("results.solvent.value",
+                                    SolventChoice.displayName(forKey: sol.name),
+                                    sol.model,
+                                    sol.eps))
+                MetricRow(label: L("results.solventEnergy"),
+                          value: String(format: "%+.6f Ha (%+.2f kcal/mol)", sol.energy, sol.energyKcal))
+            }
             MetricRow(label: L("results.wallTime"), value: formatDuration(result.wallTimeMs))
             Divider()
             GapIndicator(gap: result.gap)
@@ -397,16 +406,19 @@ struct OptimisationPanel: View {
                              String(format: "%.1f s", optimisation.wallTimeMs / 1000))
                 }
 
-                if optimisation.periodic, let cell = optimisation.cell {
-                    Divider()
-                    MetricRow(label: L("results.cell.dimension"),
-                              value: LF("results.cell.dimensionValue", cell.dimension))
-                    MetricRow(label: L("results.cell.lengths"), value: cell.lengthsAndAngles)
-                    MetricRow(label: L("results.cell.kpoints"),
-                              value: LF("results.cell.kpointsValue", cell.nKpts, cell.kmeshText))
-                    Text(L("results.optimisation.periodicNote"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Group {
+                    solventSection
+                    if optimisation.periodic, let cell = optimisation.cell {
+                        Divider()
+                        MetricRow(label: L("results.cell.dimension"),
+                                  value: LF("results.cell.dimensionValue", cell.dimension))
+                        MetricRow(label: L("results.cell.lengths"), value: cell.lengthsAndAngles)
+                        MetricRow(label: L("results.cell.kpoints"),
+                                  value: LF("results.cell.kpointsValue", cell.nKpts, cell.kmeshText))
+                        Text(L("results.optimisation.periodicNote"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Divider()
@@ -462,6 +474,20 @@ struct OptimisationPanel: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var solventSection: some View {
+        if let sol = optimisation.solvent {
+            Divider()
+            MetricRow(label: L("results.solvent"),
+                      value: LF("results.solvent.value",
+                                SolventChoice.displayName(forKey: sol.name),
+                                sol.model,
+                                sol.eps))
+            MetricRow(label: L("results.solventEnergy"),
+                      value: String(format: "%+.6f Ha (%+.2f kcal/mol)", sol.energy, sol.energyKcal))
         }
     }
 

@@ -131,6 +131,14 @@ struct PySCFEngine {
     ///     or 2 for a slab (with a non-zero vacuum vector along c).  Left unset,
     ///     the engine defaults to 3.
     ///   - kmesh: Monkhorst-Pack sampling per periodic axis, e.g. ``[2, 2, 2]``.
+    static func attachSolvent(_ params: inout [String: Any], solvent: String?, solventEps: Double?) {
+        guard let sol = solvent, !sol.isEmpty, sol != "gas" else { return }
+        params["solvent"] = sol
+        if let eps = solventEps, eps > 1.0 {
+            params["solventEps"] = eps
+        }
+    }
+
     func scf(
         atoms: String,
         method: String = "RHF",
@@ -142,14 +150,17 @@ struct PySCFEngine {
         lattice: [[Double]]? = nil,
         latticeUnit: String = "Angstrom",
         dimension: Int? = nil,
-        kmesh: [Int]? = nil
+        kmesh: [Int]? = nil,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> ScfResult {
         try await run {
             ScfResult(try call("scf", Self.scfParams(
                 atoms: atoms, method: method, basis: basis, xc: xc,
                 charge: charge, spin: spin, include: include,
                 lattice: lattice, latticeUnit: latticeUnit,
-                dimension: dimension, kmesh: kmesh)))
+                dimension: dimension, kmesh: kmesh,
+                solvent: solvent, solventEps: solventEps)))
         }
     }
 
@@ -170,7 +181,9 @@ struct PySCFEngine {
         lattice: [[Double]]?,
         latticeUnit: String,
         dimension: Int?,
-        kmesh: [Int]?
+        kmesh: [Int]?,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) -> [String: Any] {
         var params: [String: Any] = [
             "atoms": atoms,
@@ -181,11 +194,14 @@ struct PySCFEngine {
             "spin": spin,
             "include": include,
         ]
-        guard let latticeVectors = lattice else { return params }
-        params["lattice"] = latticeVectors
-        params["latticeUnit"] = latticeUnit
-        if let dim = dimension { params["dimension"] = dim }
-        if let mesh = kmesh { params["kmesh"] = mesh }
+        if let latticeVectors = lattice {
+            params["lattice"] = latticeVectors
+            params["latticeUnit"] = latticeUnit
+            if let dim = dimension { params["dimension"] = dim }
+            if let mesh = kmesh { params["kmesh"] = mesh }
+        } else {
+            attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+        }
         return params
     }
 
@@ -206,7 +222,9 @@ struct PySCFEngine {
         lattice: [[Double]]? = nil,
         latticeUnit: String = "Angstrom",
         dimension: Int? = nil,
-        kmesh: [Int]? = nil
+        kmesh: [Int]? = nil,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> ScfResult {
         try await run {
             ScfResult(try call("dft", Self.scfParams(
@@ -216,7 +234,8 @@ struct PySCFEngine {
                 xc: functional,
                 charge: charge, spin: spin, include: include,
                 lattice: lattice, latticeUnit: latticeUnit,
-                dimension: dimension, kmesh: kmesh)))
+                dimension: dimension, kmesh: kmesh,
+                solvent: solvent, solventEps: solventEps)))
         }
     }
 
@@ -237,10 +256,12 @@ struct PySCFEngine {
         charge: Int = 0,
         spin: Int = 0,
         isovalue: Double = 0.05,
-        pointsPerAxis: Int = 40
+        pointsPerAxis: Int = 40,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> OrbitalSurface {
         try await run {
-            OrbitalSurface(try call("orbital_surface", [
+            var params: [String: Any] = [
                 "atoms": atoms,
                 "method": method,
                 "basis": basis,
@@ -251,7 +272,9 @@ struct PySCFEngine {
                 "source": source,
                 "isovalue": isovalue,
                 "pointsPerAxis": pointsPerAxis,
-            ]))
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return OrbitalSurface(try call("orbital_surface", params))
         }
     }
 
@@ -270,7 +293,9 @@ struct PySCFEngine {
         charge: Int = 0,
         spin: Int = 0,
         level: Double = 0,
-        pointsPerAxis: Int = 40
+        pointsPerAxis: Int = 40,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> DensitySurface {
         try await run {
             var params: [String: Any] = [
@@ -283,6 +308,7 @@ struct PySCFEngine {
                 "pointsPerAxis": pointsPerAxis,
             ]
             if level > 0 { params["level"] = level }
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
             return DensitySurface(try call("density_surface", params))
         }
     }
@@ -299,17 +325,21 @@ struct PySCFEngine {
         basis: String = "sto-3g",
         charge: Int = 0,
         spin: Int = 0,
-        include: [String] = []
+        include: [String] = [],
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> ScfResult {
         try await run {
-            ScfResult(try call("mp2", [
+            var params: [String: Any] = [
                 "atoms": atoms,
                 "reference": reference,
                 "basis": basis,
                 "charge": charge,
                 "spin": spin,
                 "include": include,
-            ]))
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return ScfResult(try call("mp2", params))
         }
     }
 
@@ -319,17 +349,21 @@ struct PySCFEngine {
         basis: String = "sto-3g",
         charge: Int = 0,
         spin: Int = 0,
-        include: [String] = []
+        include: [String] = [],
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> ScfResult {
         try await run {
-            ScfResult(try call("ccsd", [
+            var params: [String: Any] = [
                 "atoms": atoms,
                 "reference": reference,
                 "basis": basis,
                 "charge": charge,
                 "spin": spin,
                 "include": include,
-            ]))
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return ScfResult(try call("ccsd", params))
         }
     }
 
@@ -352,7 +386,9 @@ struct PySCFEngine {
         lattice: [[Double]]? = nil,
         latticeUnit: String = "Angstrom",
         dimension: Int? = nil,
-        kmesh: [Int]? = nil
+        kmesh: [Int]? = nil,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> OptimisationResult {
         var payload: [String: Any] = [
             "atoms": atoms,
@@ -377,6 +413,8 @@ struct PySCFEngine {
             payload["latticeUnit"] = latticeUnit
             if let dim = dimension { payload["dimension"] = dim }
             if let mesh = kmesh { payload["kmesh"] = mesh }
+        } else {
+            Self.attachSolvent(&payload, solvent: solvent, solventEps: solventEps)
         }
         return try await run {
             OptimisationResult(try call("optimise", payload))
@@ -393,10 +431,12 @@ struct PySCFEngine {
         spin: Int = 0,
         steps: Int = 10,
         start: Double = 0.6,
-        stop: Double = 2.5
+        stop: Double = 2.5,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> BondScanResult {
         try await run {
-            BondScanResult(try call("bond_scan", [
+            var params: [String: Any] = [
                 "atoms": atoms,
                 "i": i,
                 "j": j,
@@ -407,7 +447,9 @@ struct PySCFEngine {
                 "steps": steps,
                 "start": start,
                 "stop": stop,
-            ]))
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return BondScanResult(try call("bond_scan", params))
         }
     }
 
@@ -430,10 +472,12 @@ struct PySCFEngine {
         spin: Int = 0,
         kind: String = "clpo",
         thresholdKcal: Double = 0.05,
-        maxInteractions: Int = 200
+        maxInteractions: Int = 200,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> PerturbationResult {
         try await run {
-            PerturbationResult(try call("e2", [
+            var params: [String: Any] = [
                 "atoms": atoms,
                 "method": method,
                 "basis": basis,
@@ -443,7 +487,9 @@ struct PySCFEngine {
                 "kind": kind,
                 "thresholdKcal": thresholdKcal,
                 "maxInteractions": maxInteractions,
-            ]))
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return PerturbationResult(try call("e2", params))
         }
     }
 
@@ -457,10 +503,12 @@ struct PySCFEngine {
         spin: Int = 0,
         mode: String = "auto",
         weightScheme: String = "p2wso",
-        maxStructures: Int = 25
+        maxStructures: Int = 25,
+        solvent: String? = nil,
+        solventEps: Double? = nil
     ) async throws -> ResonanceResult {
         try await run {
-            ResonanceResult(try call("ezreson", [
+            var params: [String: Any] = [
                 "atoms": atoms,
                 "method": method,
                 "basis": basis,
@@ -470,7 +518,9 @@ struct PySCFEngine {
                 "mode": mode,
                 "weightScheme": weightScheme,
                 "maxStructures": maxStructures,
-            ]))
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return ResonanceResult(try call("ezreson", params))
         }
     }
 
