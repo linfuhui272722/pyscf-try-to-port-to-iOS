@@ -1,8 +1,8 @@
 // ResonanceDiagrams.swift
 //
-// Graphical 2D Lewis/skeletal resonance structure diagrams, contribution bar
-// chart, and average resonance-hybrid bond-order visualization for EzReson WFRT.
-// Uses pure SwiftUI Canvas so it runs smoothly on iOS 15.6+ with zero overhead.
+// Graphical 2D Lewis and skeletal (键线式) resonance structure diagrams,
+// contribution bar chart, and average resonance-hybrid bond-order visualization
+// for EzReson WFRT. Pure SwiftUI Canvas (iOS 15.6+).
 
 import SwiftUI
 
@@ -36,6 +36,85 @@ enum ResonancePalette {
         case "H": return Color.secondary
         default: return Color.primary
         }
+    }
+}
+
+/// Skeletal-formula visibility helper.
+/// Organic molecules (>= 2 carbons or any C–C bond) render in ChemDraw-style
+/// skeletal mode: C–H hydrogens are hidden and carbon vertices show no "C" label.
+private struct SkeletalVisibility {
+    let isOrganicSkeletal: Bool
+    let visibleAtoms: [ResonanceLayoutAtom]
+    let visibleAtomIds: Set<Int>
+    let hiddenLabelIds: Set<Int>
+    let atomByIdx: [Int: ResonanceLayoutAtom]
+
+    init(atoms: [ResonanceLayoutAtom], skeletonBonds: [ResonanceBondPair]) {
+        let map = Dictionary(uniqueKeysWithValues: atoms.map { ($0.index, $0) })
+        self.atomByIdx = map
+
+        var neighborsByAtom: [Int: [Int]] = [:]
+        var hasCCBond = false
+        for b in skeletonBonds {
+            neighborsByAtom[b.i, default: []].append(b.j)
+            neighborsByAtom[b.j, default: []].append(b.i)
+            let s1 = map[b.i]?.symbol.uppercased() ?? ""
+            let s2 = map[b.j]?.symbol.uppercased() ?? ""
+            if s1 == "C" && s2 == "C" {
+                hasCCBond = true
+            }
+        }
+
+        let carbonCount = atoms.filter { $0.symbol.uppercased() == "C" }.count
+        let organic = hasCCBond || carbonCount >= 2
+        self.isOrganicSkeletal = organic
+
+        var vis: [ResonanceLayoutAtom] = []
+        var visIds = Set<Int>()
+        var hiddenLabels = Set<Int>()
+
+        for atom in atoms {
+            let sym = atom.symbol.uppercased()
+            let nbrs = neighborsByAtom[atom.index] ?? []
+            if organic && sym == "H" && !atom.inSubsystem {
+                // Hide H atoms bonded solely to carbon (skeletal formula convention)
+                let allCarbon = !nbrs.isEmpty && nbrs.allSatisfy { map[$0]?.symbol.uppercased() == "C" }
+                if allCarbon {
+                    continue
+                }
+            }
+            vis.append(atom)
+            visIds.insert(atom.index)
+
+            if organic && sym == "C" {
+                // Hide "C" label at any carbon vertex bonded to at least one heavy atom
+                let heavyNbrs = nbrs.filter { (map[$0]?.symbol.uppercased() ?? "") != "H" }
+                if !heavyNbrs.isEmpty {
+                    hiddenLabels.insert(atom.index)
+                }
+            }
+        }
+
+        // Safety fallback if everything got filtered
+        if vis.isEmpty {
+            self.visibleAtoms = atoms
+            self.visibleAtomIds = Set(atoms.map { $0.index })
+            self.hiddenLabelIds = []
+        } else {
+            self.visibleAtoms = vis
+            self.visibleAtomIds = visIds
+            self.hiddenLabelIds = hiddenLabels
+        }
+    }
+
+    func showsLabel(for atomIndex: Int) -> Bool {
+        visibleAtomIds.contains(atomIndex) && !hiddenLabelIds.contains(atomIndex)
+    }
+
+    func trimRadius(for atomIndex: Int, fontSize: CGFloat) -> CGFloat {
+        guard showsLabel(for: atomIndex) else { return 0 }
+        let symLen = atomByIdx[atomIndex]?.symbol.count ?? 1
+        return symLen > 1 ? fontSize * 0.85 : fontSize * 0.68
     }
 }
 
@@ -115,7 +194,7 @@ struct ResonanceHybridSection: View {
             Text(L("results.resonance.hybrid"))
                 .font(.subheadline.bold())
             ResonanceHybridCanvas(result: result)
-                .frame(height: 190)
+                .frame(height: 196)
                 .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -137,9 +216,10 @@ private struct ResonanceHybridCanvas: View {
             let atoms = result.layoutAtoms
             guard !atoms.isEmpty else { return }
 
-            let pad: CGFloat = 30
-            let points = mappedPoints(atoms: atoms, size: size, padding: pad)
-            let atomByIdx = Dictionary(uniqueKeysWithValues: atoms.map { ($0.index, $0) })
+            let vis = SkeletalVisibility(atoms: atoms, skeletonBonds: result.skeletonBonds)
+            let pad: CGFloat = vis.isOrganicSkeletal ? 36 : 30
+            let points = mappedPoints(atoms: vis.visibleAtoms, size: size, padding: pad)
+            let centroid = computeCentroid(points: points)
             let boByPair = Dictionary(
                 uniqueKeysWithValues: result.bondOrders.map { (ResonanceBondPair(i: $0.i, j: $0.j), $0) }
             )
@@ -148,53 +228,64 @@ private struct ResonanceHybridCanvas: View {
             // 1. Draw σ-skeleton bonds with thickness proportional to average bond order
             for bond in result.skeletonBonds {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
+                let f1: CGFloat = (vis.atomByIdx[bond.i]?.inSubsystem ?? false) ? 13.5 : 10.5
+                let f2: CGFloat = (vis.atomByIdx[bond.j]?.inSubsystem ?? false) ? 13.5 : 10.5
+                let t1 = vis.trimRadius(for: bond.i, fontSize: f1)
+                let t2 = vis.trimRadius(for: bond.j, fontSize: f2)
+                let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
+
                 let bo = boByPair[bond]?.totalOrder ?? 1.0
                 let piBo = boByPair[bond]?.resonanceOrder ?? 0.0
                 let lineColor: Color = piBo > 0.08
-                    ? Color(red: 0.18, green: 0.49, blue: 0.96).opacity(min(1.0, 0.35 + piBo * 0.85))
-                    : Color.secondary.opacity(0.45)
+                    ? Color(red: 0.18, green: 0.49, blue: 0.96).opacity(min(1.0, 0.42 + piBo * 0.78))
+                    : Color.primary.opacity(0.60)
+                let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j)
 
                 if piBo >= 1.25 {
                     drawTripleBond(
-                        context: &context, p1: p1, p2: p2,
+                        context: &context, p1: q1, p2: q2,
                         baseWidth: 1.8,
                         accentWidth: CGFloat(1.3 + min(piBo - 1.0, 1.0) * 1.1),
                         offset: 4.0,
-                        baseColor: Color.primary.opacity(0.60),
+                        baseColor: Color.primary.opacity(0.72),
                         accentColor: lineColor,
                         dashedOuter: piBo < 1.65
                     )
                 } else if piBo > 0.15 {
                     drawDoubleBond(
-                        context: &context, p1: p1, p2: p2,
+                        context: &context, p1: q1, p2: q2,
                         baseWidth: 2.0,
-                        accentWidth: CGFloat(1.0 + min(piBo, 1.0) * 2.0),
-                        offset: 3.4,
-                        baseColor: Color.primary.opacity(0.55),
+                        accentWidth: CGFloat(1.2 + min(piBo, 1.0) * 1.6),
+                        offset: skeletalPair ? 5.0 : 3.4,
+                        baseColor: Color.primary.opacity(0.72),
                         accentColor: lineColor,
-                        dashedAccent: piBo < 0.45
+                        dashedAccent: piBo < 0.45,
+                        inwardCentroid: skeletalPair ? centroid : nil
                     )
                 } else {
                     var path = Path()
-                    path.move(to: p1)
-                    path.addLine(to: p2)
-                    context.stroke(path, with: .color(lineColor), lineWidth: 2.0)
+                    path.move(to: q1)
+                    path.addLine(to: q2)
+                    context.stroke(path, with: .color(lineColor),
+                                   style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
                 }
 
                 // Draw bond-order badge on bonds in the resonance subsystem
                 if let entry = boByPair[bond], entry.resonanceOrder >= 0.05 {
                     let mid = CGPoint(x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5)
-                    let pillRect = CGRect(x: mid.x - 16, y: mid.y - 8, width: 32, height: 16)
-                    let pill = Path(roundedRect: pillRect, cornerRadius: 5)
-                    let bg: Color = colorScheme == .dark ? Color(white: 0.16) : Color.white
+                    let badgePos = outwardOffsetPoint(mid: mid, p1: p1, p2: p2, centroid: centroid,
+                                                      distance: skeletalPair ? 13.0 : 0.0)
+                    let pillRect = CGRect(x: badgePos.x - 15, y: badgePos.y - 7.5, width: 30, height: 15)
+                    let pill = Path(roundedRect: pillRect, cornerRadius: 4.5)
+                    let bg: Color = colorScheme == .dark ? Color(white: 0.15) : Color.white
                     context.fill(pill, with: .color(bg.opacity(0.92)))
-                    context.stroke(pill, with: .color(lineColor.opacity(0.8)), lineWidth: 0.8)
+                    context.stroke(pill, with: .color(lineColor.opacity(0.75)), lineWidth: 0.8)
                     let txt = context.resolve(
                         Text(String(format: "%.2f", bo))
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 9.0, weight: .semibold, design: .monospaced))
                             .foregroundColor(lineColor)
                     )
-                    context.draw(txt, at: mid, anchor: .center)
+                    context.draw(txt, at: badgePos, anchor: .center)
                 }
             }
 
@@ -203,35 +294,41 @@ private struct ResonanceHybridCanvas: View {
                 let pair = ResonanceBondPair(i: entry.i, j: entry.j)
                 if skelSet.contains(pair) { continue }
                 guard let p1 = points[pair.i], let p2 = points[pair.j] else { continue }
+                let t1 = vis.trimRadius(for: pair.i, fontSize: 13.5)
+                let t2 = vis.trimRadius(for: pair.j, fontSize: 13.5)
+                let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
                 var path = Path()
-                path.move(to: p1)
-                path.addLine(to: p2)
+                path.move(to: q1)
+                path.addLine(to: q2)
                 context.stroke(
                     path,
                     with: .color(Color.orange.opacity(0.55)),
-                    style: StrokeStyle(lineWidth: 1.4, dash: [4, 3])
+                    style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 3])
                 )
             }
 
-            // 3. Draw atom labels and average formal charges on top
+            // 3. Draw visible atom labels (NO circles) and average formal charges
             for (idx, pt) in points {
-                guard let atom = atomByIdx[idx] else { continue }
-                drawAtomLabel(
-                    context: &context,
-                    symbol: atom.symbol,
-                    at: pt,
-                    inSubsystem: atom.inSubsystem,
-                    darkMode: colorScheme == .dark,
-                    fontSize: atom.inSubsystem ? 13 : 10
-                )
+                guard let atom = vis.atomByIdx[idx] else { continue }
+                if vis.showsLabel(for: idx) {
+                    drawAtomLabel(
+                        context: &context,
+                        symbol: atom.symbol,
+                        at: pt,
+                        inSubsystem: atom.inSubsystem,
+                        fontSize: atom.inSubsystem ? 13.5 : 10.5
+                    )
+                }
                 if atom.inSubsystem && abs(atom.formalCharge) >= 0.08 {
                     let signStr = atom.formalCharge > 0 ? "+" : "−"
                     let txt = String(format: "%@%.2f", signStr, abs(atom.formalCharge))
+                    let offX: CGFloat = vis.showsLabel(for: idx) ? 16 : 11
+                    let offY: CGFloat = vis.showsLabel(for: idx) ? -12 : -9
                     drawFormalChargePill(
                         context: &context,
                         text: txt,
                         positive: atom.formalCharge > 0,
-                        at: CGPoint(x: pt.x + 15, y: pt.y - 12),
+                        at: CGPoint(x: pt.x + offX, y: pt.y + offY),
                         darkMode: colorScheme == .dark
                     )
                 }
@@ -341,16 +438,16 @@ private struct ResonanceLewisCanvas: View {
     let result: ResonanceResult
     let structure: ResonanceStructure
     let accent: Color
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Canvas { context, size in
             let atoms = result.layoutAtoms
             guard !atoms.isEmpty else { return }
 
-            let pad: CGFloat = 24
-            let points = mappedPoints(atoms: atoms, size: size, padding: pad)
-            let atomByIdx = Dictionary(uniqueKeysWithValues: atoms.map { ($0.index, $0) })
+            let vis = SkeletalVisibility(atoms: atoms, skeletonBonds: result.skeletonBonds)
+            let pad: CGFloat = vis.isOrganicSkeletal ? 22 : 24
+            let points = mappedPoints(atoms: vis.visibleAtoms, size: size, padding: pad)
+            let centroid = computeCentroid(points: points)
             let skelSet = Set(result.skeletonBonds)
             var bondCounts: [ResonanceBondPair: Int] = [:]
             for b in structure.bonds {
@@ -366,7 +463,7 @@ private struct ResonanceLewisCanvas: View {
                 radCounts[rIdx, default: 0] += 1
             }
 
-            // Build neighbor positions for outward lone-pair placement
+            // Build neighbor positions for outward lone-pair / charge placement
             var neighbors: [Int: [CGPoint]] = [:]
             for b in result.skeletonBonds {
                 if let p1 = points[b.i], let p2 = points[b.j] {
@@ -384,40 +481,53 @@ private struct ResonanceLewisCanvas: View {
             // 1. Draw σ-skeleton bonds (single / 1.5 / double / 2.5 / triple)
             for bond in result.skeletonBonds {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
+                let f1: CGFloat = (vis.atomByIdx[bond.i]?.inSubsystem ?? false) ? 12.5 : 9.5
+                let f2: CGFloat = (vis.atomByIdx[bond.j]?.inSubsystem ?? false) ? 12.5 : 9.5
+                let t1 = vis.trimRadius(for: bond.i, fontSize: f1)
+                let t2 = vis.trimRadius(for: bond.j, fontSize: f2)
+                let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
+                let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j)
+
                 let piCount = bondCounts[bond] ?? 0
                 let hasHalf = halfSet.contains(bond)
                 if result.isPiSubsystem && (piCount >= 2 || (piCount == 1 && hasHalf)) {
                     drawTripleBond(
-                        context: &context, p1: p1, p2: p2,
-                        baseWidth: 1.6,
-                        accentWidth: 2.1,
+                        context: &context, p1: q1, p2: q2,
+                        baseWidth: 1.7,
+                        accentWidth: 2.0,
                         offset: 3.7,
-                        baseColor: Color.primary.opacity(0.65),
+                        baseColor: Color.primary.opacity(0.75),
                         accentColor: accent,
                         dashedOuter: piCount < 2
                     )
                 } else if result.isPiSubsystem && (piCount == 1 || hasHalf) {
                     drawDoubleBond(
-                        context: &context, p1: p1, p2: p2,
-                        baseWidth: 1.8,
-                        accentWidth: 2.2,
-                        offset: 3.1,
-                        baseColor: Color.primary.opacity(0.65),
+                        context: &context, p1: q1, p2: q2,
+                        baseWidth: 1.9,
+                        accentWidth: 2.1,
+                        offset: skeletalPair ? 4.8 : 3.2,
+                        baseColor: Color.primary.opacity(0.75),
                         accentColor: accent,
-                        dashedAccent: piCount == 0
+                        dashedAccent: piCount == 0,
+                        inwardCentroid: skeletalPair ? centroid : nil
                     )
                 } else {
-                    let isSub = (atomByIdx[bond.i]?.inSubsystem ?? false) && (atomByIdx[bond.j]?.inSubsystem ?? false)
+                    let isSub = (vis.atomByIdx[bond.i]?.inSubsystem ?? false) && (vis.atomByIdx[bond.j]?.inSubsystem ?? false)
                     var path = Path()
-                    path.move(to: p1)
-                    path.addLine(to: p2)
+                    path.move(to: q1)
+                    path.addLine(to: q2)
                     if !result.isPiSubsystem && piCount >= 1 {
-                        context.stroke(path, with: .color(accent), lineWidth: 2.4)
+                        context.stroke(path, with: .color(accent),
+                                       style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                     } else if !result.isPiSubsystem && hasHalf {
-                        context.stroke(path, with: .color(accent.opacity(0.85)), style: StrokeStyle(lineWidth: 2.0, dash: [4, 2.5]))
+                        context.stroke(path, with: .color(accent.opacity(0.85)),
+                                       style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [4, 2.5]))
                     } else {
-                        let col = Color.secondary.opacity(isSub ? 0.35 : 0.25)
-                        context.stroke(path, with: .color(col), lineWidth: isSub ? 1.2 : 1.0)
+                        let col = vis.isOrganicSkeletal
+                            ? Color.primary.opacity(isSub ? 0.72 : 0.45)
+                            : Color.secondary.opacity(isSub ? 0.45 : 0.30)
+                        context.stroke(path, with: .color(col),
+                                       style: StrokeStyle(lineWidth: vis.isOrganicSkeletal ? 1.8 : (isSub ? 1.4 : 1.1), lineCap: .round))
                     }
                 }
             }
@@ -425,38 +535,26 @@ private struct ResonanceLewisCanvas: View {
             // 2. Draw non-bonded / long-range π pairs as dashed lines
             for (bond, _) in bondCounts where !skelSet.contains(bond) {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
+                let t1 = vis.trimRadius(for: bond.i, fontSize: 12.5)
+                let t2 = vis.trimRadius(for: bond.j, fontSize: 12.5)
+                let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
                 var path = Path()
-                path.move(to: p1)
-                path.addLine(to: p2)
+                path.move(to: q1)
+                path.addLine(to: q2)
                 context.stroke(
                     path,
                     with: .color(accent.opacity(0.8)),
-                    style: StrokeStyle(lineWidth: 1.8, dash: [4, 3])
+                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round, dash: [4, 3])
                 )
             }
 
             // 3. Draw lone pairs (•• or two fanned •• pairs) pointing away from neighbors
             for (lpIdx, count) in lpCounts {
                 guard let center = points[lpIdx] else { continue }
-                let nbrs = neighbors[lpIdx] ?? []
-                var dx: CGFloat = 0
-                var dy: CGFloat = -1
-                if !nbrs.isEmpty {
-                    var avgX: CGFloat = 0
-                    var avgY: CGFloat = 0
-                    for np in nbrs {
-                        let vx = np.x - center.x
-                        let vy = np.y - center.y
-                        let len = max(hypot(vx, vy), 1e-4)
-                        avgX += vx / len
-                        avgY += vy / len
-                    }
-                    let len = hypot(avgX, avgY)
-                    if len > 0.05 {
-                        dx = -avgX / len
-                        dy = -avgY / len
-                    }
-                }
+                let (dx, dy) = outwardDirection(from: center, neighbors: neighbors[lpIdx] ?? [])
+                let hasLabel = vis.showsLabel(for: lpIdx)
+                let dist: CGFloat = hasLabel ? 12.0 : 7.5
+                let spread: CGFloat = 2.8
                 let angles: [CGFloat] = count >= 2 ? [-0.90, 0.90] : [0.0]
                 for ang in angles {
                     let c = cos(ang)
@@ -465,11 +563,9 @@ private struct ResonanceLewisCanvas: View {
                     let rdy = dx * sn + dy * c
                     let nx = -rdy
                     let ny = rdx
-                    let dist: CGFloat = 13.5
-                    let spread: CGFloat = 3.0
                     let d1 = CGPoint(x: center.x + rdx * dist + nx * spread, y: center.y + rdy * dist + ny * spread)
                     let d2 = CGPoint(x: center.x + rdx * dist - nx * spread, y: center.y + rdy * dist - ny * spread)
-                    let r: CGFloat = 2.3
+                    let r: CGFloat = 2.2
                     context.fill(Path(ellipseIn: CGRect(x: d1.x - r, y: d1.y - r, width: r * 2, height: r * 2)),
                                  with: .color(accent))
                     context.fill(Path(ellipseIn: CGRect(x: d2.x - r, y: d2.y - r, width: r * 2, height: r * 2)),
@@ -480,25 +576,9 @@ private struct ResonanceLewisCanvas: View {
             // 3b. Draw unpaired radical electrons (•) in bright amber
             for (rIdx, rCount) in radCounts {
                 guard let center = points[rIdx] else { continue }
-                let nbrs = neighbors[rIdx] ?? []
-                var dx: CGFloat = 0
-                var dy: CGFloat = -1
-                if !nbrs.isEmpty {
-                    var avgX: CGFloat = 0
-                    var avgY: CGFloat = 0
-                    for np in nbrs {
-                        let vx = np.x - center.x
-                        let vy = np.y - center.y
-                        let len = max(hypot(vx, vy), 1e-4)
-                        avgX += vx / len
-                        avgY += vy / len
-                    }
-                    let len = hypot(avgX, avgY)
-                    if len > 0.05 {
-                        dx = -avgX / len
-                        dy = -avgY / len
-                    }
-                }
+                let (dx, dy) = outwardDirection(from: center, neighbors: neighbors[rIdx] ?? [])
+                let hasLabel = vis.showsLabel(for: rIdx)
+                let dist: CGFloat = hasLabel ? 12.0 : 8.0
                 let hasLP = (lpCounts[rIdx] ?? 0) > 0
                 let baseAngles: [CGFloat] = rCount >= 2 ? [-1.05, 1.05] : [hasLP ? 1.15 : 0.0]
                 for ang in baseAngles {
@@ -506,39 +586,48 @@ private struct ResonanceLewisCanvas: View {
                     let sn = sin(ang)
                     let rdx = dx * c - dy * sn
                     let rdy = dx * sn + dy * c
-                    let dist: CGFloat = 13.5
                     let pt = CGPoint(x: center.x + rdx * dist, y: center.y + rdy * dist)
-                    let r: CGFloat = 3.0
+                    let r: CGFloat = 2.8
                     context.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
                                  with: .color(Color(red: 0.98, green: 0.62, blue: 0.12)))
                 }
             }
 
-            // 4. Draw atom labels and integer formal charge badges on top
+            // 4. Draw visible atom labels (NO circles) and integer formal charge badges
             for (idx, pt) in points {
-                guard let atom = atomByIdx[idx] else { continue }
-                if !atom.inSubsystem && atom.symbol.uppercased() == "H" && atoms.count > 8 {
-                    continue
+                guard let atom = vis.atomByIdx[idx] else { continue }
+                let hasLabel = vis.showsLabel(for: idx)
+                if hasLabel {
+                    drawAtomLabel(
+                        context: &context,
+                        symbol: atom.symbol,
+                        at: pt,
+                        inSubsystem: atom.inSubsystem,
+                        fontSize: atom.inSubsystem ? 12.5 : 9.5
+                    )
                 }
-                drawAtomLabel(
-                    context: &context,
-                    symbol: atom.symbol,
-                    at: pt,
-                    inSubsystem: atom.inSubsystem,
-                    darkMode: colorScheme == .dark,
-                    fontSize: atom.inSubsystem ? 12 : 9.5
-                )
                 if let q = structure.formalCharges[idx], q != 0 {
                     let text: String
                     if q == 1 { text = "+" }
                     else if q == -1 { text = "−" }
                     else if q > 1 { text = "\(q)+" }
                     else { text = "\(-q)−" }
+
+                    let badgePt: CGPoint
+                    if hasLabel {
+                        badgePt = CGPoint(x: pt.x + 10.5, y: pt.y - 9.0)
+                    } else {
+                        // Place charge neatly outside the skeletal vertex
+                        let (dx, dy) = outwardDirection(from: pt, neighbors: neighbors[idx] ?? [])
+                        let hasDots = (lpCounts[idx] ?? 0) > 0 || (radCounts[idx] ?? 0) > 0
+                        let dist: CGFloat = hasDots ? 15.5 : 9.5
+                        badgePt = CGPoint(x: pt.x + dx * dist, y: pt.y + dy * dist)
+                    }
                     drawFormalChargeBadge(
                         context: &context,
                         text: text,
                         positive: q > 0,
-                        at: CGPoint(x: pt.x + 10.5, y: pt.y - 9.5)
+                        at: badgePt
                     )
                 }
             }
@@ -576,6 +665,87 @@ private func mappedPoints(
     return out
 }
 
+private func computeCentroid(points: [Int: CGPoint]) -> CGPoint {
+    guard !points.isEmpty else { return .zero }
+    var sx: CGFloat = 0
+    var sy: CGFloat = 0
+    for p in points.values {
+        sx += p.x
+        sy += p.y
+    }
+    let n = CGFloat(points.count)
+    return CGPoint(x: sx / n, y: sy / n)
+}
+
+private func trimmedSegment(
+    p1: CGPoint,
+    p2: CGPoint,
+    trim1: CGFloat,
+    trim2: CGFloat
+) -> (CGPoint, CGPoint) {
+    let vx = p2.x - p1.x
+    let vy = p2.y - p1.y
+    let len = hypot(vx, vy)
+    guard len > 1e-4 else { return (p1, p2) }
+    // Ensure we never invert the segment on very short bonds
+    let maxTrim = len * 0.42
+    let t1 = min(trim1, maxTrim)
+    let t2 = min(trim2, maxTrim)
+    let ux = vx / len
+    let uy = vy / len
+    return (
+        CGPoint(x: p1.x + ux * t1, y: p1.y + uy * t1),
+        CGPoint(x: p2.x - ux * t2, y: p2.y - uy * t2)
+    )
+}
+
+private func outwardDirection(from center: CGPoint, neighbors: [CGPoint]) -> (CGFloat, CGFloat) {
+    var dx: CGFloat = 0
+    var dy: CGFloat = -1
+    if !neighbors.isEmpty {
+        var avgX: CGFloat = 0
+        var avgY: CGFloat = 0
+        for np in neighbors {
+            let vx = np.x - center.x
+            let vy = np.y - center.y
+            let len = max(hypot(vx, vy), 1e-4)
+            avgX += vx / len
+            avgY += vy / len
+        }
+        let len = hypot(avgX, avgY)
+        if len > 0.05 {
+            dx = -avgX / len
+            dy = -avgY / len
+        }
+    }
+    return (dx, dy)
+}
+
+private func outwardOffsetPoint(
+    mid: CGPoint,
+    p1: CGPoint,
+    p2: CGPoint,
+    centroid: CGPoint,
+    distance: CGFloat
+) -> CGPoint {
+    guard distance > 0.5 else { return mid }
+    let vx = p2.x - p1.x
+    let vy = p2.y - p1.y
+    let len = max(hypot(vx, vy), 1e-4)
+    var nx = -vy / len
+    var ny = vx / len
+    let toOutX = mid.x - centroid.x
+    let toOutY = mid.y - centroid.y
+    if toOutX * nx + toOutY * ny < 0 {
+        nx = -nx
+        ny = -ny
+    }
+    if hypot(toOutX, toOutY) < 2.0 {
+        return mid
+    }
+    return CGPoint(x: mid.x + nx * distance, y: mid.y + ny * distance)
+}
+
 private func drawDoubleBond(
     context: inout GraphicsContext,
     p1: CGPoint,
@@ -585,26 +755,70 @@ private func drawDoubleBond(
     offset: CGFloat,
     baseColor: Color,
     accentColor: Color,
-    dashedAccent: Bool
+    dashedAccent: Bool,
+    inwardCentroid: CGPoint? = nil
 ) {
     let vx = p2.x - p1.x
     let vy = p2.y - p1.y
     let len = max(hypot(vx, vy), 1e-4)
-    let nx = -vy / len * offset
-    let ny = vx / len * offset
+    var nx = -vy / len
+    var ny = vx / len
 
+    // ChemDraw-style skeletal double bond: main outer σ-bond stays exact on p1–p2,
+    // and the π-bond sits parallel on the inside (toward centroid) with slight end inset.
+    if let centroid = inwardCentroid {
+        let midX = (p1.x + p2.x) * 0.5
+        let midY = (p1.y + p2.y) * 0.5
+        let toInX = centroid.x - midX
+        let toInY = centroid.y - midY
+        let dot = toInX * nx + toInY * ny
+        if abs(dot) > 2.0 {
+            if dot < 0 {
+                nx = -nx
+                ny = -ny
+            }
+            var mainPath = Path()
+            mainPath.move(to: p1)
+            mainPath.addLine(to: p2)
+            context.stroke(mainPath, with: .color(baseColor),
+                           style: StrokeStyle(lineWidth: baseWidth, lineCap: .round))
+
+            let inset = min(len * 0.16, 6.0)
+            let ux = vx / len
+            let uy = vy / len
+            let ip1 = CGPoint(x: p1.x + ux * inset + nx * offset, y: p1.y + uy * inset + ny * offset)
+            let ip2 = CGPoint(x: p2.x - ux * inset + nx * offset, y: p2.y - uy * inset + ny * offset)
+            var innerPath = Path()
+            innerPath.move(to: ip1)
+            innerPath.addLine(to: ip2)
+            if dashedAccent {
+                context.stroke(innerPath, with: .color(accentColor),
+                               style: StrokeStyle(lineWidth: accentWidth, lineCap: .round, dash: [4, 2.5]))
+            } else {
+                context.stroke(innerPath, with: .color(accentColor),
+                               style: StrokeStyle(lineWidth: accentWidth, lineCap: .round))
+            }
+            return
+        }
+    }
+
+    let ox = nx * offset
+    let oy = ny * offset
     var path1 = Path()
-    path1.move(to: CGPoint(x: p1.x + nx, y: p1.y + ny))
-    path1.addLine(to: CGPoint(x: p2.x + nx, y: p2.y + ny))
-    context.stroke(path1, with: .color(baseColor), lineWidth: baseWidth)
+    path1.move(to: CGPoint(x: p1.x + ox, y: p1.y + oy))
+    path1.addLine(to: CGPoint(x: p2.x + ox, y: p2.y + oy))
+    context.stroke(path1, with: .color(baseColor),
+                   style: StrokeStyle(lineWidth: baseWidth, lineCap: .round))
 
     var path2 = Path()
-    path2.move(to: CGPoint(x: p1.x - nx, y: p1.y - ny))
-    path2.addLine(to: CGPoint(x: p2.x - nx, y: p2.y - ny))
+    path2.move(to: CGPoint(x: p1.x - ox, y: p1.y - oy))
+    path2.addLine(to: CGPoint(x: p2.x - ox, y: p2.y - oy))
     if dashedAccent {
-        context.stroke(path2, with: .color(accentColor), style: StrokeStyle(lineWidth: accentWidth, dash: [4, 2.5]))
+        context.stroke(path2, with: .color(accentColor),
+                       style: StrokeStyle(lineWidth: accentWidth, lineCap: .round, dash: [4, 2.5]))
     } else {
-        context.stroke(path2, with: .color(accentColor), lineWidth: accentWidth)
+        context.stroke(path2, with: .color(accentColor),
+                       style: StrokeStyle(lineWidth: accentWidth, lineCap: .round))
     }
 }
 
@@ -628,7 +842,8 @@ private func drawTripleBond(
     var centerPath = Path()
     centerPath.move(to: p1)
     centerPath.addLine(to: p2)
-    context.stroke(centerPath, with: .color(baseColor), lineWidth: baseWidth)
+    context.stroke(centerPath, with: .color(baseColor),
+                   style: StrokeStyle(lineWidth: baseWidth, lineCap: .round))
 
     var topPath = Path()
     topPath.move(to: CGPoint(x: p1.x + nx, y: p1.y + ny))
@@ -639,29 +854,25 @@ private func drawTripleBond(
     botPath.addLine(to: CGPoint(x: p2.x - nx, y: p2.y - ny))
 
     if dashedOuter {
-        let style = StrokeStyle(lineWidth: accentWidth, dash: [4, 2.5])
+        let style = StrokeStyle(lineWidth: accentWidth, lineCap: .round, dash: [4, 2.5])
         context.stroke(topPath, with: .color(accentColor), style: style)
         context.stroke(botPath, with: .color(accentColor), style: style)
     } else {
-        context.stroke(topPath, with: .color(accentColor), lineWidth: accentWidth)
-        context.stroke(botPath, with: .color(accentColor), lineWidth: accentWidth)
+        let style = StrokeStyle(lineWidth: accentWidth, lineCap: .round)
+        context.stroke(topPath, with: .color(accentColor), style: style)
+        context.stroke(botPath, with: .color(accentColor), style: style)
     }
 }
 
+/// Draw clean text-only atom label with NO background circle.
 private func drawAtomLabel(
     context: inout GraphicsContext,
     symbol: String,
     at pt: CGPoint,
     inSubsystem: Bool,
-    darkMode: Bool,
     fontSize: CGFloat
 ) {
-    let radius: CGFloat = inSubsystem ? (fontSize * 0.80) : (fontSize * 0.65)
-    let bg: Color = darkMode ? Color(red: 0.14, green: 0.14, blue: 0.16) : Color.white
-    let circle = Path(ellipseIn: CGRect(x: pt.x - radius, y: pt.y - radius, width: radius * 2, height: radius * 2))
-    context.fill(circle, with: .color(bg.opacity(0.95)))
-
-    let textColor: Color = inSubsystem ? ResonancePalette.elementColor(symbol) : Color.secondary.opacity(0.75)
+    let textColor: Color = inSubsystem ? ResonancePalette.elementColor(symbol) : Color.secondary.opacity(0.82)
     let resolved = context.resolve(
         Text(symbol)
             .font(.system(size: fontSize, weight: inSubsystem ? .bold : .medium, design: .rounded))
