@@ -2108,11 +2108,13 @@ struct NMRStructureBond: Identifiable {
     let a: Int
     let b: Int
     let order: Int
+    let aromatic: Bool
 
     init(_ raw: [String: Any]) {
         self.a = (raw["a"] as? NSNumber)?.intValue ?? 0
         self.b = (raw["b"] as? NSNumber)?.intValue ?? 0
         self.order = (raw["order"] as? NSNumber)?.intValue ?? 1
+        self.aromatic = (raw["aromatic"] as? NSNumber)?.boolValue ?? false
     }
 }
 

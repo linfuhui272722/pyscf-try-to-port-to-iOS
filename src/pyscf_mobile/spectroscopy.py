@@ -90,48 +90,159 @@ _TMS_CACHE: dict[tuple[str, str, str, str], dict[str, float]] = {}
 # Topology & bond-order helpers
 # ---------------------------------------------------------------------------
 
+def _find_small_rings(n: int, adj_idx: list[list[int]], max_len: int = 6) -> list[list[int]]:
+    """Find unique simple cycles of length 5 or 6 in the molecular graph."""
+    rings: list[list[int]] = []
+    seen: set[frozenset[int]] = set()
+    for start in range(n):
+        stack: list[tuple[int, list[int]]] = [(start, [start])]
+        while stack:
+            curr, path = stack.pop()
+            for nb in adj_idx[curr]:
+                if nb == start and len(path) in (5, 6):
+                    key = frozenset(path)
+                    if key not in seen:
+                        seen.add(key)
+                        rings.append(list(path))
+                elif nb > start and nb not in path and len(path) < max_len:
+                    stack.append((nb, path + [nb]))
+    return rings
+
+
 def _detect_bonds(
     atoms: list[dict[str, Any]],
     mayer_orders: dict[tuple[int, int], float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build covalent bond list with continuous & integer bond orders."""
+    """Build covalent bond list with continuous, integer, and aromatic Kekulé orders."""
     n = len(atoms)
     coords = np.array([_xyz(a) for a in atoms], dtype=float)
     bonds: list[dict[str, Any]] = []
+    bond_lookup: dict[tuple[int, int], dict[str, Any]] = {}
+
     for i in range(n):
-        ri = _COVALENT_RADII.get(_sym(atoms[i]), 0.77)
+        si = _sym(atoms[i])
+        ri = _COVALENT_RADII.get(si, 0.77)
         for j in range(i + 1, n):
-            rj = _COVALENT_RADII.get(_sym(atoms[j]), 0.77)
+            sj = _sym(atoms[j])
+            rj = _COVALENT_RADII.get(sj, 0.77)
             dist = float(np.linalg.norm(coords[i] - coords[j]))
             mayer = 0.0
             if mayer_orders is not None:
                 mayer = float(mayer_orders.get((i, j), mayer_orders.get((j, i), 0.0)))
             cutoff = (ri + rj) * 1.28 + 0.12
             if dist <= cutoff or (mayer >= 0.45 and dist <= (ri + rj) * 1.55):
-                # Estimate integer order from Mayer bond order (or distance fallback)
-                if mayer >= 2.35:
+                pair = tuple(sorted((si, sj)))
+                # Combine Mayer bond order + geometric multiple-bond check
+                if mayer >= 2.30 or (pair == ("C", "N") and dist <= 1.20) or (pair == ("C", "C") and dist <= 1.24):
                     int_order = 3
-                elif mayer >= 1.38:
+                elif (
+                    mayer >= 1.38
+                    or (pair == ("C", "O") and dist <= 1.29)
+                    or (pair == ("C", "C") and dist <= 1.37)
+                    or (pair == ("C", "N") and dist <= 1.31)
+                    or (pair == ("N", "O") and dist <= 1.26)
+                ):
                     int_order = 2
-                elif mayer > 0.0:
-                    int_order = 1
                 else:
-                    # Pure distance fallback
-                    ratio = dist / max(ri + rj, 0.5)
-                    if ratio < 0.80:
-                        int_order = 3
-                    elif ratio < 0.90:
-                        int_order = 2
-                    else:
-                        int_order = 1
-                bonds.append({
+                    int_order = 1
+                b = {
                     "a": i,
                     "b": j,
                     "distance": round(dist, 4),
                     "mayer": round(mayer, 3) if mayer > 0.0 else float(int_order),
                     "order": int_order,
-                })
+                    "aromatic": False,
+                }
+                bonds.append(b)
+                bond_lookup[(i, j)] = b
+
+    # Detect planar conjugated 5- and 6-membered aromatic rings and Kekulize 6-rings
+    adj_heavy: list[list[int]] = [[] for _ in range(n)]
+    for b in bonds:
+        if _sym(atoms[b["a"]]) != "H" and _sym(atoms[b["b"]]) != "H":
+            adj_heavy[b["a"]].append(b["b"])
+            adj_heavy[b["b"]].append(b["a"])
+
+    rings = _find_small_rings(n, adj_heavy, max_len=6)
+    for ring in rings:
+        if len(ring) != 6:
+            continue
+        # Check planarity of ring atoms
+        pts = coords[ring]
+        centered = pts - pts.mean(axis=0)
+        _, svals, _ = np.linalg.svd(centered, full_matrices=False)
+        rms_oop = float(svals[-1] / math.sqrt(len(ring))) if len(svals) == 3 else 0.0
+        if rms_oop > 0.12:
+            continue
+
+        # Check ring atoms are C/N and ring bonds have conjugated Mayer order or aromatic length
+        ring_bonds: list[dict[str, Any]] = []
+        is_arom = True
+        for k in range(6):
+            u, v = ring[k], ring[(k + 1) % 6]
+            if _sym(atoms[u]) not in ("C", "N"):
+                is_arom = False
+                break
+            key = (u, v) if u < v else (v, u)
+            b = bond_lookup.get(key)
+            if b is None:
+                is_arom = False
+                break
+            if b["mayer"] < 1.15 and b["distance"] > 1.44:
+                is_arom = False
+                break
+            ring_bonds.append(b)
+
+        if is_arom and len(ring_bonds) == 6:
+            for k, b in enumerate(ring_bonds):
+                b["aromatic"] = True
+                # Assign Kekulé alternating double/single bonds (Clayden convention)
+                b["order"] = 2 if (k % 2 == 0) else 1
+
     return bonds
+
+
+def _topological_symmetry_classes(
+    atoms: list[dict[str, Any]],
+    bonds: list[dict[str, Any]],
+) -> list[int]:
+    """Compute Weisfeiler-Lehman topological symmetry classes for NMR equivalence.
+
+    Uses 'ar' for aromatic ring bonds so Kekulé alternation does not break
+    true ring symmetry (e.g., phenol ortho/meta pairs stay strictly equivalent).
+    """
+    n = len(atoms)
+    adj_typed: list[list[tuple[int, str]]] = [[] for _ in range(n)]
+    for b in bonds:
+        btype = "ar" if b.get("aromatic") else str(int(b["order"]))
+        adj_typed[b["a"]].append((b["b"], btype))
+        adj_typed[b["b"]].append((b["a"], btype))
+
+    colors = [
+        (_sym(atoms[i]), len(adj_typed[i]), tuple(sorted(bt for _, bt in adj_typed[i])))
+        for i in range(n)
+    ]
+    # Map tuples to compact ints
+    def reindex(vals):
+        mapping: dict[Any, int] = {}
+        out: list[int] = []
+        for v in vals:
+            if v not in mapping:
+                mapping[v] = len(mapping)
+            out.append(mapping[v])
+        return out
+
+    c_ids = reindex(colors)
+    for _ in range(max(n, 4)):
+        next_vals = [
+            (c_ids[i], tuple(sorted((bt, c_ids[nb]) for nb, bt in adj_typed[i])))
+            for i in range(n)
+        ]
+        next_ids = reindex(next_vals)
+        if next_ids == c_ids:
+            break
+        c_ids = next_ids
+    return c_ids
 
 
 def _mayer_map(mf, atoms: list[dict[str, Any]]) -> dict[tuple[int, int], float]:
@@ -823,35 +934,20 @@ def _build_nmr_groups(
     shieldings: dict[int, float],
     atoms: list[dict[str, Any]],
     adj: list[list[tuple[int, int]]],
+    sym_classes: list[int],
+    aromatic_atoms: set[int],
 ) -> list[dict[str, Any]]:
-    """Group chemically equivalent nuclei and compute integration + multiplicity."""
-    tol = 0.08 if element == "H" else 0.35
-    indices = sorted(shifts.keys(), key=lambda i: shifts[i], reverse=True)
+    """Group chemically equivalent nuclei by exact topological symmetry classes."""
+    by_class: dict[int, list[int]] = {}
+    for idx in shifts.keys():
+        by_class.setdefault(sym_classes[idx], []).append(idx)
 
-    # Topological signature so inequivalent atoms with accidental shift overlap stay separate
-    def topo_sig(idx: int) -> tuple:
-        nbrs = adj[idx]
-        p_syms = tuple(sorted((_sym(atoms[nb]), ord2) for nb, ord2 in nbrs))
-        if element == "H" and nbrs:
-            p = nbrs[0][0]
-            p_env = tuple(sorted((_sym(atoms[n2]), o2) for n2, o2 in adj[p]))
-            return (p_syms, p_env)
-        return (p_syms,)
+    clusters = sorted(
+        by_class.values(),
+        key=lambda cl: sum(shifts[k] for k in cl) / len(cl),
+        reverse=True,
+    )
 
-    clusters: list[list[int]] = []
-    for idx in indices:
-        placed = False
-        sig = topo_sig(idx)
-        for cl in clusters:
-            mean_d = sum(shifts[k] for k in cl) / len(cl)
-            if abs(shifts[idx] - mean_d) <= tol and topo_sig(cl[0]) == sig:
-                cl.append(idx)
-                placed = True
-                break
-        if not placed:
-            clusters.append([idx])
-
-    # Map atom index -> group index (1-based)
     atom_to_group: dict[int, int] = {}
     for g_idx, cl in enumerate(clusters):
         for a in cl:
@@ -863,15 +959,19 @@ def _build_nmr_groups(
         mean_sigma = sum(shieldings[k] for k in cl) / len(cl)
         rep = cl[0]
         if element == "H":
-            env_en, env_zh = _classify_h_env(rep, mean_delta, atoms, adj)
-            # Determine vicinal (3-bond) H neighbors on adjacent heavy atoms
-            parent_sym = _sym(atoms[adj[rep][0][0]]) if adj[rep] else ""
+            parent = adj[rep][0][0] if adj[rep] else -1
+            if parent in aromatic_atoms:
+                env_en, env_zh = ("Aromatic Ar–H", "芳环氢 Ar–H")
+            else:
+                env_en, env_zh = _classify_h_env(rep, mean_delta, atoms, adj)
+
+            parent_sym = _sym(atoms[parent]) if parent >= 0 else ""
             if parent_sym in ("O", "N", "S"):
                 mult = "br s"
                 j_hz = 0.0
             else:
-                parent = adj[rep][0][0] if adj[rep] else -1
                 vic_groups: dict[int, int] = {}
+                vic_total = 0
                 if parent >= 0:
                     for nb, _ in adj[parent]:
                         if _sym(atoms[nb]) != "C":
@@ -881,19 +981,34 @@ def _build_nmr_groups(
                                 gid = atom_to_group.get(n2, -1)
                                 if gid != g_idx + 1 and gid > 0:
                                     vic_groups[gid] = vic_groups.get(gid, 0) + 1
+                                    vic_total += 1
+                mult_map = {1: "d", 2: "t", 3: "q", 4: "quint", 5: "sext", 6: "sept"}
                 if not vic_groups:
                     mult = "s"
                     j_hz = 0.0
                 elif len(vic_groups) == 1:
                     n_vic = next(iter(vic_groups.values()))
-                    mult_map = {1: "d", 2: "t", 3: "q", 4: "quint", 5: "sext", 6: "sept"}
                     mult = mult_map.get(n_vic, "m")
-                    j_hz = 7.1
+                    j_hz = 7.6 if parent in aromatic_atoms else 7.1
+                elif parent in aromatic_atoms and vic_total <= 3:
+                    # Aromatic ortho-couplings (~7.5-8.0 Hz) are nearly equal -> apparent triplet/doublet
+                    mult = mult_map.get(vic_total, "m")
+                    j_hz = 7.7
                 else:
                     mult = "m"
                     j_hz = 7.0
         else:
-            env_en, env_zh = _classify_c_env(rep, mean_delta, atoms, adj)
+            if rep in aromatic_atoms:
+                has_o = any(_sym(atoms[nb]) == "O" for nb, _ in adj[rep])
+                has_n = any(_sym(atoms[nb]) == "N" for nb, _ in adj[rep])
+                if has_o:
+                    env_en, env_zh = ("Aromatic ipso C–O", "芳环连氧碳 Ar–C–O")
+                elif has_n:
+                    env_en, env_zh = ("Aromatic ipso C–N", "芳环连氮碳 Ar–C–N")
+                else:
+                    env_en, env_zh = ("Aromatic Ar–C", "芳环碳 Ar–C")
+            else:
+                env_en, env_zh = _classify_c_env(rep, mean_delta, atoms, adj)
             mult = "s"
             j_hz = 0.0
 
@@ -1028,26 +1143,29 @@ def run_nmr(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = Non
             "deltaPpm": delta,
         })
 
-    # Fast rotation averaging for methyl (-CH3) protons on the NMR timescale:
-    # three H atoms bonded to the same sp3 carbon with 3 H's and 1 single-bond
-    # heavy neighbor exchange rapidly and observe their mean chemical shift.
-    for c_idx, a in enumerate(atoms):
-        if _sym(a) != "C":
-            continue
-        nbrs = adj[c_idx]
-        h_nbrs = [nb for nb, _ in nbrs if _sym(atoms[nb]) == "H"]
-        heavy_nbrs = [(nb, ord2) for nb, ord2 in nbrs if _sym(atoms[nb]) != "H"]
-        if len(h_nbrs) == 3 and len(heavy_nbrs) == 1 and heavy_nbrs[0][1] == 1:
-            mean_d = round(sum(h_shifts[h] for h in h_nbrs) / 3.0, 2)
-            mean_s = round(sum(h_shieldings[h] for h in h_nbrs) / 3.0, 2)
-            for h in h_nbrs:
-                h_shifts[h] = mean_d
-                h_shieldings[h] = mean_s
-                all_atoms_payload[h]["deltaPpm"] = mean_d
-                all_atoms_payload[h]["shieldingPpm"] = mean_s
+    # Compute topological symmetry classes (Weisfeiler-Lehman) and aromatic ring atoms.
+    # Room-temperature NMR averages fast-exchanging topologically equivalent sites
+    # (rotating -CH3, -OH, symmetric aromatic rings) and strictly prevents false
+    # merging of inequivalent sites with accidental shift overlap.
+    sym_classes = _topological_symmetry_classes(atoms, bonds)
+    aromatic_atoms: set[int] = set()
+    for b in bonds:
+        if b.get("aromatic"):
+            aromatic_atoms.add(b["a"])
+            aromatic_atoms.add(b["b"])
 
-    h_groups = _build_nmr_groups("H", h_shifts, h_shieldings, atoms, adj)
-    c_groups = _build_nmr_groups("C", c_shifts, c_shieldings, atoms, adj)
+    h_groups = _build_nmr_groups("H", h_shifts, h_shieldings, atoms, adj, sym_classes, aromatic_atoms)
+    c_groups = _build_nmr_groups("C", c_shifts, c_shieldings, atoms, adj, sym_classes, aromatic_atoms)
+
+    # Propagate symmetry-averaged shifts back onto per-atom entries for clean 2D display
+    for g in h_groups:
+        for ai in g["atomIndices"]:
+            all_atoms_payload[ai]["deltaPpm"] = g["deltaPpm"]
+            all_atoms_payload[ai]["shieldingPpm"] = g["shieldingPpm"]
+    for g in c_groups:
+        for ai in g["atomIndices"]:
+            all_atoms_payload[ai]["deltaPpm"] = g["deltaPpm"]
+            all_atoms_payload[ai]["shieldingPpm"] = g["shieldingPpm"]
 
     # Attach groupId back onto per-atom entries
     atom_group_map: dict[int, int] = {}
@@ -1123,7 +1241,7 @@ def run_nmr(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = Non
             })
 
         structure_bonds = [
-            {"a": b["a"], "b": b["b"], "order": int(b["order"])}
+            {"a": b["a"], "b": b["b"], "order": int(b["order"]), "aromatic": bool(b.get("aromatic", False))}
             for b in heavy_bonds
         ]
     else:

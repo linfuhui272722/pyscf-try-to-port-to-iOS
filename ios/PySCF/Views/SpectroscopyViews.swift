@@ -422,11 +422,33 @@ struct ClaydenNMRStructureCanvas: View {
                         context.stroke(path, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                     }
                 } else if b.order == 2 {
-                    for off in [-2.3, 2.3] {
-                        var path = Path()
-                        path.move(to: CGPoint(x: s.x + nx * off, y: s.y + ny * off))
-                        path.addLine(to: CGPoint(x: e.x + nx * off, y: e.y + ny * off))
-                        context.stroke(path, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                    if b.aromatic {
+                        // ChemDraw / Clayden Kekule ring double bond: full outer sigma bond +
+                        // slightly shortened inner pi bond offset cleanly toward the ring interior
+                        var outer = Path()
+                        outer.move(to: s)
+                        outer.addLine(to: e)
+                        context.stroke(outer, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.85, lineCap: .round))
+
+                        let mid = CGPoint(x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5)
+                        let toCenterX = centroid.x - mid.x
+                        let toCenterY = centroid.y - mid.y
+                        let side: CGFloat = (toCenterX * nx + toCenterY * ny >= 0) ? 1.0 : -1.0
+                        let inset: CGFloat = 4.8 * side
+                        let shorten = min(len * 0.17, 9.0)
+                        let ps = CGPoint(x: s.x + ux * shorten + nx * inset, y: s.y + uy * shorten + ny * inset)
+                        let pe = CGPoint(x: e.x - ux * shorten + nx * inset, y: e.y - uy * shorten + ny * inset)
+                        var inner = Path()
+                        inner.move(to: ps)
+                        inner.addLine(to: pe)
+                        context.stroke(inner, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.65, lineCap: .round))
+                    } else {
+                        for off in [-2.6, 2.6] {
+                            var path = Path()
+                            path.move(to: CGPoint(x: s.x + nx * off, y: s.y + ny * off))
+                            path.addLine(to: CGPoint(x: e.x + nx * off, y: e.y + ny * off))
+                            context.stroke(path, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                        }
                     }
                 } else {
                     var path = Path()
@@ -445,27 +467,43 @@ struct ClaydenNMRStructureCanvas: View {
                 context.draw(txt, at: p, anchor: .center)
             }
 
-            // Helper: exterior angle bisector pointing cleanly away from incident bonds
+            // Helper: largest angular gap bisector between incident bonds (never overlaps a bond,
+            // including degree-3 ipso carbons like C1-OH in phenol!).
             func outwardDir(for idx: Int, at p: CGPoint) -> CGPoint {
                 let nbrs = adjPts[idx] ?? []
                 if nbrs.isEmpty { return CGPoint(x: 0, y: 1) }
-                var sx: CGFloat = 0
-                var sy: CGFloat = 0
-                for np in nbrs {
-                    let vx = np.x - p.x
-                    let vy = np.y - p.y
+                if nbrs.count == 1 {
+                    let vx = p.x - nbrs[0].x
+                    let vy = p.y - nbrs[0].y
                     let vl = max(hypot(vx, vy), 1)
-                    sx += vx / vl
-                    sy += vy / vl
+                    return CGPoint(x: vx / vl, y: vy / vl)
                 }
-                let sl = hypot(sx, sy)
-                if sl > 0.15 {
-                    return CGPoint(x: -sx / sl, y: -sy / sl)
+                let angles = nbrs.map { atan2($0.y - p.y, $0.x - p.x) }.sorted()
+                var bestAngle: CGFloat = 0
+                var bestScore: CGFloat = -1e9
+                let outX = p.x - centroid.x
+                let outY = p.y - centroid.y
+                let outLen = max(hypot(outX, outY), 1)
+                let uxOut = outX / outLen
+                let uyOut = outY / outLen
+
+                for i in 0..<angles.count {
+                    let a1 = angles[i]
+                    let a2 = (i + 1 < angles.count) ? angles[i + 1] : (angles[0] + 2 * .pi)
+                    let gap = a2 - a1
+                    let mid = a1 + gap * 0.5
+                    let dx = cos(mid)
+                    let dy = sin(mid)
+                    // Prefer the largest angular gap; break ties (e.g., 3x120 deg) by pointing
+                    // outward from molecule centroid so labels sit outside rings!
+                    let outwardBonus = (dx * uxOut + dy * uyOut) * 0.35
+                    let score = gap + outwardBonus
+                    if score > bestScore {
+                        bestScore = score
+                        bestAngle = mid
+                    }
                 }
-                let cxv = p.x - centroid.x
-                let cyv = p.y - centroid.y
-                let cl = hypot(cxv, cyv)
-                return cl > 2 ? CGPoint(x: cxv / cl, y: cyv / cl) : CGPoint(x: 0, y: 1)
+                return CGPoint(x: cos(bestAngle), y: sin(bestAngle))
             }
 
             // 4. FOURTH LAYER: Matching-color δ values placed right beside each colored circle
