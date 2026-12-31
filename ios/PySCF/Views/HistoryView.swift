@@ -191,12 +191,13 @@ private struct HistoryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
+                let badgeColor = kindColor(entry.kind)
                 Text(entry.kind.rawValue)
                     .font(.caption2.bold())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.tint)
+                    .background(badgeColor.opacity(0.16), in: Capsule())
+                    .foregroundStyle(badgeColor)
                 Text(entry.title)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
@@ -234,6 +235,16 @@ private struct HistoryRow: View {
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
+    }
+
+    private func kindColor(_ kind: HistoryKind) -> Color {
+        switch kind {
+        case .perturbation: return .orange
+        case .resonance: return .purple
+        case .nmr: return .teal
+        case .ir: return .indigo
+        default: return .accentColor
+        }
     }
 }
 
@@ -310,7 +321,16 @@ struct HistoryDetailView: View {
 /// rebuilt by ``HistoryViewerView``, which asks the engine for the same picture
 /// again.
 struct HistoryResultPanels: View {
+    @EnvironmentObject private var model: AppModel
     let entry: HistoryEntry
+
+    /// Latest saved follow-up entry of `kind` for the same molecule.
+    private func linkedEntry(of kind: HistoryKind) -> HistoryEntry? {
+        let key = HistoryGrouping.key(for: entry)
+        return model.history.first {
+            $0.kind == kind && HistoryGrouping.key(for: $0) == key
+        }
+    }
 
     var body: some View {
         switch entry.kind {
@@ -320,8 +340,40 @@ struct HistoryResultPanels: View {
             BondScanPanel(scan: BondScanResult(entry.payload))
         case .orbitals, .density:
             HistoryViewerView(entry: entry)
+        case .perturbation:
+            HistoryPerturbationPanel(result: PerturbationResult(entry.payload))
+        case .resonance:
+            HistoryResonancePanel(result: ResonanceResult(entry.payload))
+        case .ir:
+            IRSavedPanel(ir: IRResult(entry.payload))
+        case .nmr:
+            NMRSavedPanel(nmr: NMRResult(entry.payload))
         default:
-            ScfResultPanels(result: ScfResult(entry.payload))
+            let scf = ScfResult(entry.payload)
+            ScfResultPanels(result: scf)
+            if let e2Entry = linkedEntry(of: .perturbation) {
+                HistoryPerturbationPanel(result: PerturbationResult(e2Entry.payload))
+            }
+            if let resEntry = linkedEntry(of: .resonance) {
+                HistoryResonancePanel(result: ResonanceResult(resEntry.payload))
+            }
+            if let nmrEntry = linkedEntry(of: .nmr) {
+                NMRSavedPanel(nmr: NMRResult(nmrEntry.payload))
+            }
+            if let irEntry = linkedEntry(of: .ir) {
+                IRSavedPanel(ir: IRResult(irEntry.payload))
+            }
+            if !scf.log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Panel(title: L("results.engineLog"), systemImage: "text.alignleft") {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        Text(scf.log)
+                            .font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 280)
+                }
+            }
         }
     }
 }

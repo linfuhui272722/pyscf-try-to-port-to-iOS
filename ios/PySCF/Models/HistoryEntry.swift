@@ -28,6 +28,14 @@ enum HistoryKind: String, CaseIterable, Identifiable {
     case orbitals = "ORB"
     /// A 3D electron-density cloud that was drawn, recorded the same way.
     case density = "DEN"
+    /// Second-order perturbation E(2) donor-acceptor analysis.
+    case perturbation = "E(2)"
+    /// Wave function-based resonance theory (EzReson) analysis.
+    case resonance = "RES"
+    /// First-principles harmonic IR vibrational spectroscopy.
+    case ir = "IR"
+    /// First-principles GIAO 1H and 13C NMR spectroscopy.
+    case nmr = "NMR"
     case other = "OTHER"
 
     var id: String { rawValue }

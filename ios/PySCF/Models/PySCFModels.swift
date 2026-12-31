@@ -1988,6 +1988,7 @@ struct IRProgressState: Equatable {
 
 struct IRResult {
     init(_ json: JSONObject) { self.init(json.raw) }
+    let json: JSONObject
     let method: String
     let energy: Double
     let wallTimeMs: Double
@@ -2004,6 +2005,7 @@ struct IRResult {
     let annotatedCount: Int
 
     init(_ raw: [String: Any]) {
+        self.json = JSONObject(raw)
         self.method = raw["method"] as? String ?? ""
         self.energy = (raw["energy"] as? NSNumber)?.doubleValue ?? 0
         self.wallTimeMs = (raw["wallTimeMs"] as? NSNumber)?.doubleValue ?? 0
@@ -2143,6 +2145,7 @@ struct NMRStructureBond: Identifiable {
 
 struct NMRResult {
     init(_ json: JSONObject) { self.init(json.raw) }
+    let json: JSONObject
     let method: String
     let energy: Double
     let wallTimeMs: Double
@@ -2156,6 +2159,7 @@ struct NMRResult {
     let structureBonds: [NMRStructureBond]
 
     init(_ raw: [String: Any]) {
+        self.json = JSONObject(raw)
         self.method = raw["method"] as? String ?? ""
         self.energy = (raw["energy"] as? NSNumber)?.doubleValue ?? 0
         self.wallTimeMs = (raw["wallTimeMs"] as? NSNumber)?.doubleValue ?? 0

@@ -1200,3 +1200,294 @@ struct IRSpectrumZoomSheet: View {
         }
     }
 }
+
+// MARK: - Saved History Spectroscopy Panels (1H/13C NMR & IR)
+
+/// Full interactive Clayden 1H / 13C NMR panel for a saved HistoryEntry.
+struct NMRSavedPanel: View {
+    let nmr: NMRResult
+    @State private var nucleus: String = "H"
+    @State private var selectedGroupId: Int?
+    @State private var showZoomSheet = false
+
+    var body: some View {
+        Panel(title: L("results.nmr"), systemImage: "waveform") {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker(L("results.nmr"), selection: $nucleus) {
+                    Text("¹H NMR").tag("H")
+                    Text("¹³C NMR").tag("C")
+                }
+                .pickerStyle(.segmented)
+
+                let active = (nucleus == "H") ? nmr.proton : nmr.carbon
+                if active.available {
+                    ZStack(alignment: .topTrailing) {
+                        VStack(spacing: 0) {
+                            ClaydenNMRStructureCanvas(
+                                atoms: nmr.structureAtoms,
+                                bonds: nmr.structureBonds,
+                                targetElement: nucleus,
+                                selectedGroupId: selectedGroupId
+                            )
+                            .frame(height: 205)
+
+                            ClaydenNMRSpectrumCanvas(
+                                nucleus: nucleus,
+                                data: active,
+                                selectedGroupId: selectedGroupId
+                            )
+                            .frame(height: 205)
+                        }
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { showZoomSheet = true }
+
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(6)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .padding(8)
+                    }
+
+                    Text(L("results.nmr.claydenHint"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                    savedPeakTable(active)
+                } else {
+                    Text(nucleus == "H" ? L("results.nmr.noProtons") : L("results.nmr.noCarbons"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text(String(format: L("results.nmr.tmsFooter"), nmr.tmsHShielding, nmr.tmsCShielding))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear {
+            if !nmr.proton.available && nmr.carbon.available {
+                nucleus = "C"
+            }
+        }
+        .onChange(of: nucleus) { _ in selectedGroupId = nil }
+        .sheet(isPresented: $showZoomSheet) {
+            ClaydenNMRZoomSheet(nmr: nmr, nucleus: nucleus, selectedGroupId: selectedGroupId)
+        }
+    }
+
+    private func savedPeakTable(_ data: NMRNucleusData) -> some View {
+        let zh = isChineseLocale()
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(L("results.nmr.tableTitle"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 6) {
+                Text(L("results.nmr.colSignal")).frame(width: 52, alignment: .leading)
+                Text("δ (ppm)").frame(width: 60, alignment: .trailing)
+                Text(nucleus == "H" ? L("results.nmr.colIntMult") : L("results.nmr.colCount"))
+                    .frame(width: 64, alignment: .trailing)
+                Text(L("results.nmr.colEnv")).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            Divider()
+
+            ForEach(data.peaks) { peak in
+                let tone = claydenTone(for: peak.groupId)
+                let isSelected = (selectedGroupId == peak.groupId)
+                Button {
+                    selectedGroupId = isSelected ? nil : peak.groupId
+                } label: {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(tone.highlight.opacity(0.65))
+                                .overlay(Circle().stroke(tone.ink, lineWidth: 0.8))
+                                .frame(width: 9, height: 9)
+                            Text(peak.label)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .frame(width: 52, alignment: .leading)
+
+                        Text(String(format: nucleus == "H" ? "%.2f" : "%.1f", peak.deltaPpm))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(tone.ink)
+                            .frame(width: 60, alignment: .trailing)
+
+                        Text(nucleus == "H"
+                             ? "\(peak.integration)H, \(peak.multiplicity)"
+                             : "\(peak.integration)C")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 64, alignment: .trailing)
+
+                        Text(zh ? peak.environmentZh : peak.environmentEn)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(isSelected ? tone.highlight.opacity(0.18) : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Full interactive IR panel for a saved HistoryEntry.
+struct IRSavedPanel: View {
+    let ir: IRResult
+    @State private var selectedModeIndex: Int?
+    @State private var showAllModes = false
+    @State private var showZoomSheet = false
+
+    var body: some View {
+        Panel(title: L("results.ir"), systemImage: "waveform.path.ecg") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("results.ir.modes"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("\(ir.modes.count)")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                    }
+                    Divider().frame(height: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ZPE")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.5f Ha", ir.zpeHa))
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                    }
+                    if ir.imaginaryCount > 0 {
+                        Divider().frame(height: 24)
+                        Text(String(format: L("results.ir.imaginary"), ir.imaginaryCount))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                    Spacer()
+                }
+
+                ZStack(alignment: .topTrailing) {
+                    IRSpectrumCanvas(
+                        ir: ir,
+                        selectedModeIndex: selectedModeIndex,
+                        compact: false
+                    )
+                    .frame(height: 250)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { showZoomSheet = true }
+
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(6)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .padding(8)
+                }
+
+                Text(L("results.ir.singleBondNote"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                savedModeTable
+
+                Text(ir.irQuality == "precise" ? L("results.ir.badgePrecise") : L("results.ir.badgeFast"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .sheet(isPresented: $showZoomSheet) {
+            IRSpectrumZoomSheet(ir: ir, selectedModeIndex: selectedModeIndex)
+        }
+    }
+
+    private var savedModeTable: some View {
+        let zh = isChineseLocale()
+        let filtered = ir.modes.filter { showAllModes || $0.intensityKmMol >= 5.0 || $0.annotateOnChart }
+        let displayed = filtered.isEmpty ? ir.modes : filtered
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(L("results.ir.tableTitle"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if ir.modes.count > displayed.count || showAllModes {
+                    Button(showAllModes ? L("results.ir.showStrong") : L("results.ir.showAll")) {
+                        showAllModes.toggle()
+                    }
+                    .font(.caption2)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("#").frame(width: 24, alignment: .leading)
+                Text(L("results.ir.colFreq")).frame(width: 68, alignment: .trailing)
+                Text(L("results.ir.colIntensity")).frame(width: 62, alignment: .trailing)
+                Text(L("results.ir.colAssignment")).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            Divider()
+
+            ForEach(displayed) { mode in
+                let isSelected = (selectedModeIndex == mode.index)
+                Button {
+                    selectedModeIndex = isSelected ? nil : mode.index
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("\(mode.index)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, alignment: .leading)
+                        Text(String(format: "%.1f", mode.frequencyCm1))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(mode.frequencyCm1 < 0 ? .orange : .primary)
+                            .frame(width: 68, alignment: .trailing)
+                        Text(String(format: "%.1f", mode.intensityKmMol))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 62, alignment: .trailing)
+                        Text(zh ? mode.assignmentZh : mode.assignmentEn)
+                            .font(.caption2)
+                            .foregroundStyle(mode.annotateOnChart ? .primary : .secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}

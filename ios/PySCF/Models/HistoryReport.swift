@@ -46,6 +46,14 @@ enum HistoryReport {
             lines.append(contentsOf: scanSections(entry))
         case .orbitals, .density:
             lines.append(contentsOf: viewSections(entry))
+        case .perturbation:
+            lines.append(contentsOf: perturbationSections(entry))
+        case .resonance:
+            lines.append(contentsOf: resonanceSections(entry))
+        case .ir:
+            lines.append(contentsOf: irSections(entry))
+        case .nmr:
+            lines.append(contentsOf: nmrSections(entry))
         default:
             lines.append(contentsOf: scfSections(entry))
         }
@@ -331,4 +339,83 @@ enum HistoryReport {
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         return formatter.string(from: date)
     }
+
+    // MARK: - Perturbation E(2)
+
+    private static func perturbationSections(_ entry: HistoryEntry) -> [String] {
+        let e2 = PerturbationResult(entry.payload)
+        var lines: [String] = []
+        lines.append(section("Perturbation E(2)"))
+        lines.append(row("Orbitals", e2.kind.uppercased()))
+        lines.append(row("Total E(2)", String(format: "%.4f kcal/mol", e2.totalStabilizationKcal)))
+        lines.append(row("Interactions", "\(e2.interactionCount) (\(e2.donorCount) donors -> \(e2.acceptorCount) acceptors)"))
+        lines.append("")
+        for item in e2.interactions.sorted(by: { $0.energyKcal < $1.energyKcal }).prefix(30) {
+            lines.append(row(item.nboDescription, String(format: "%+.3f kcal/mol", item.energyKcal)))
+        }
+        lines.append("")
+        return lines
+    }
+
+    // MARK: - Resonance (EzReson)
+
+    private static func resonanceSections(_ entry: HistoryEntry) -> [String] {
+        let res = ResonanceResult(entry.payload)
+        var lines: [String] = []
+        lines.append(section("Resonance (EzReson)"))
+        lines.append(row("Subsystem", res.subsystemLabel))
+        lines.append(row("Reproducibility", String(format: "%.2f%%", res.reproducibilityPercent)))
+        lines.append(row("Resonance energy", String(format: "%.2f kcal/mol", res.resonanceEnergyKcal)))
+        lines.append(row("Structures", "\(res.activeCount) active / \(res.totalEnumerated) total"))
+        lines.append("")
+        for st in res.structures {
+            lines.append(row("#\(st.rank) \(st.label)", String(format: "%.2f%% (dE=%.1f kcal/mol)", st.weightPercent, st.relativeEnergyKcal)))
+        }
+        lines.append("")
+        return lines
+    }
+
+    // MARK: - IR Spectroscopy
+
+    private static func irSections(_ entry: HistoryEntry) -> [String] {
+        let ir = IRResult(entry.payload)
+        var lines: [String] = []
+        lines.append(section("Infrared Spectrum (IR)"))
+        lines.append(row("Modes", "\(ir.modes.count) (imaginary: \(ir.imaginaryCount))"))
+        lines.append(row("ZPE", String(format: "%.5f Ha", ir.zpeHa)))
+        lines.append(row("Grid mode", ir.irQuality))
+        lines.append("")
+        for m in ir.modes {
+            lines.append(row(String(format: "%.1f cm^-1", m.frequencyCm1),
+                             String(format: "%.2f km/mol  %@", m.intensityKmMol, m.assignmentEn)))
+        }
+        lines.append("")
+        return lines
+    }
+
+    // MARK: - GIAO NMR Spectroscopy
+
+    private static func nmrSections(_ entry: HistoryEntry) -> [String] {
+        let nmr = NMRResult(entry.payload)
+        var lines: [String] = []
+        lines.append(section("GIAO NMR Spectroscopy"))
+        lines.append(row("TMS shielding", String(format: "1H=%.2f ppm, 13C=%.2f ppm", nmr.tmsHShielding, nmr.tmsCShielding)))
+        if nmr.proton.available {
+            lines.append("")
+            lines.append(section("1H NMR"))
+            for p in nmr.proton.peaks {
+                lines.append(row(p.label, String(format: "%.2f ppm (%dH, %@)  %@", p.deltaPpm, p.integration, p.multiplicity, p.environmentEn)))
+            }
+        }
+        if nmr.carbon.available {
+            lines.append("")
+            lines.append(section("13C NMR"))
+            for p in nmr.carbon.peaks {
+                lines.append(row(p.label, String(format: "%.1f ppm (%dC)  %@", p.deltaPpm, p.integration, p.environmentEn)))
+            }
+        }
+        lines.append("")
+        return lines
+    }
+
 }

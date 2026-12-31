@@ -1069,6 +1069,20 @@ final class AppModel: ObservableObject {
             log("E(2) over \(chosen.uppercased()): "
                 + "\(output.interactionCount) interactions, total "
                 + String(format: "%.4f", output.totalStabilizationKcal) + " kcal/mol")
+            let refMethod = current.referenceMethod(spin: spin)
+            recordHistory(
+                kind: .perturbation,
+                method: refMethod,
+                basis: basis,
+                functional: refMethod.hasSuffix("KS") ? functional : nil,
+                atoms: atomSpec,
+                charge: charge,
+                spin: spin,
+                energy: output.energy,
+                converged: true,
+                wallTimeMs: output.wallTimeMs,
+                summary: String(format: "%d E(2) · %.2f kcal/mol", output.interactionCount, output.totalStabilizationKcal),
+                payload: output.json)
         } catch {
             guard token == perturbationRequestToken else { return }
             perturbation = nil
@@ -1118,6 +1132,20 @@ final class AppModel: ObservableObject {
                 + "\(output.activeCount) structures, R="
                 + String(format: "%.2f%%", output.reproducibilityPercent)
                 + ", RE=" + String(format: "%.2f kcal/mol", output.resonanceEnergyKcal))
+            let refMethod = current.referenceMethod(spin: spin)
+            recordHistory(
+                kind: .resonance,
+                method: refMethod,
+                basis: basis,
+                functional: refMethod.hasSuffix("KS") ? functional : nil,
+                atoms: atomSpec,
+                charge: charge,
+                spin: spin,
+                energy: output.energy,
+                converged: true,
+                wallTimeMs: output.wallTimeMs,
+                summary: String(format: "%d struct · R=%.1f%%", output.activeCount, output.reproducibilityPercent),
+                payload: output.json)
         } catch {
             guard token == resonanceRequestToken else { return }
             resonance = nil
@@ -1194,6 +1222,20 @@ final class AppModel: ObservableObject {
                 + "ZPE=" + String(format: "%.5f Ha", output.zpeHa)
                 + ", imaginary=\(output.imaginaryCount), "
                 + String(format: "%.1fs", output.wallTimeMs / 1000.0))
+            let refMethod = current.referenceMethod(spin: spin)
+            recordHistory(
+                kind: .ir,
+                method: refMethod,
+                basis: basis,
+                functional: refMethod.hasSuffix("KS") ? functional : nil,
+                atoms: atomSpec,
+                charge: charge,
+                spin: spin,
+                energy: output.energy,
+                converged: output.imaginaryCount == 0,
+                wallTimeMs: output.wallTimeMs,
+                summary: String(format: "%d modes · ZPE %.4f Ha", output.modes.count, output.zpeHa),
+                payload: output.json)
         } catch {
             guard token == irRequestToken else { return }
             irResult = nil
@@ -1239,6 +1281,20 @@ final class AppModel: ObservableObject {
             nmrResult = output
             log("NMR (\(output.method)): \(output.proton.peaks.count) 1H signals, "
                 + "\(output.carbon.peaks.count) 13C signals")
+            let refMethod = current.referenceMethod(spin: spin)
+            recordHistory(
+                kind: .nmr,
+                method: refMethod,
+                basis: basis,
+                functional: refMethod.hasSuffix("KS") ? functional : nil,
+                atoms: atomSpec,
+                charge: charge,
+                spin: spin,
+                energy: output.energy,
+                converged: true,
+                wallTimeMs: output.wallTimeMs,
+                summary: "\(output.proton.peaks.count) ¹H · \(output.carbon.peaks.count) ¹³C",
+                payload: output.json)
         } catch {
             guard token == nmrRequestToken else { return }
             nmrResult = nil

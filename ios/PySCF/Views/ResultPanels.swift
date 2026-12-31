@@ -767,3 +767,125 @@ struct ResonancePanel: View {
         }
     }
 }
+
+// MARK: - Saved History Panels (Perturbation E(2) & EzReson Resonance)
+
+/// Read-only display of a saved E(2) perturbation result for HistoryDetailView.
+struct HistoryPerturbationPanel: View {
+    let result: PerturbationResult
+
+    var body: some View {
+        Panel(title: L("results.e2"), systemImage: "arrow.triangle.branch") {
+            MetricRow(label: L("results.e2.orbitals"), value: result.kind.uppercased())
+            MetricRow(label: L("results.e2.total"),
+                      value: String(format: "%.4f kcal/mol", result.totalStabilizationKcal),
+                      emphasised: true)
+            MetricRow(label: L("results.e2.count"),
+                      value: LF("results.e2.countValue", result.interactionCount, result.donorCount, result.acceptorCount))
+            MetricRow(label: L("results.e2.threshold"),
+                      value: String(format: "%.3f kcal/mol", result.thresholdKcal))
+            if !result.listIsComplete {
+                Text(L("results.e2.partial"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !result.analysisMethod.isEmpty {
+                Text(result.analysisMethod)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
+            if result.interactions.isEmpty {
+                Text(L("results.e2.none")).font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(result.interactions.sorted { $0.energyKcal < $1.energyKcal }) { interaction in
+                    VStack(alignment: .leading, spacing: 1) {
+                        MetricRow(label: interaction.nboDescription,
+                                  value: String(format: "%+.3f", interaction.energyKcal),
+                                  emphasised: interaction.energyKcal < -1)
+                        Text(String(format: "%+.4f Ha coupling, %.3f Ha gap",
+                                    interaction.coupling, interaction.gap))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(L("results.e2.units"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// Read-only display of a saved EzReson resonance result for HistoryDetailView.
+struct HistoryResonancePanel: View {
+    let result: ResonanceResult
+    @State private var showFullTable = false
+
+    var body: some View {
+        Panel(title: L("results.resonance"), systemImage: "hexagon.fill") {
+            MetricRow(label: L("results.resonance.subsystem"),
+                      value: result.subsystemLabel,
+                      emphasised: true)
+            MetricRow(label: L("results.resonance.reproducibility"),
+                      value: String(format: "%.2f%%", result.reproducibilityPercent),
+                      emphasised: result.reproducibilityPercent >= 90)
+            MetricRow(label: L("results.resonance.energy"),
+                      value: String(format: "%.2f kcal/mol", result.resonanceEnergyKcal))
+            MetricRow(label: L("results.resonance.structuresCount"),
+                      value: LF("results.resonance.structuresCountValue",
+                                result.activeCount, result.totalEnumerated, result.rumerExcluded))
+            if !result.analysisMethod.isEmpty {
+                Text(result.analysisMethod)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
+            ResonanceContributionChart(result: result)
+            if !result.layoutAtoms.isEmpty {
+                Divider()
+                ResonanceHybridSection(result: result)
+                Divider()
+                ResonanceStructureCarousel(result: result)
+            }
+            Divider()
+            DisclosureGroup(isExpanded: $showFullTable) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L("results.resonance.topStructures"))
+                        .font(.subheadline.bold())
+                    if result.structures.isEmpty {
+                        Text(L("results.resonance.none")).font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(result.structures) { item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                MetricRow(label: "#\(item.rank)  \(item.label)",
+                                          value: String(format: "%.2f%%", item.weightPercent),
+                                          emphasised: item.weightPercent >= 10)
+                                ProgressView(value: max(0, min(1, item.weight)))
+                                    .tint(ResonancePalette.color(forRank: item.rank))
+                                Text(LF("results.resonance.structureDetail",
+                                        item.projection, item.coefficient, item.relativeEnergyKcal))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if !result.bondOrders.isEmpty {
+                        Divider()
+                        Text(L("results.resonance.bondOrders"))
+                            .font(.subheadline.bold())
+                        ForEach(result.bondOrders) { bo in
+                            MetricRow(label: bo.label,
+                                      value: LF("results.resonance.bondOrderValue", bo.totalOrder, bo.resonanceOrder),
+                                      emphasised: bo.totalOrder >= 1.25)
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                Text(L("results.resonance.details"))
+                    .font(.subheadline.bold())
+            }
+        }
+    }
+}
