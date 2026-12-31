@@ -595,10 +595,6 @@ struct ResonancePanel: View {
                 Text(L("results.resonance.periodicUnsupported"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
-            } else if model.spin != 0 {
-                Text(L("results.resonance.openShellUnsupported"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             } else if model.isLoadingResonance {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -662,7 +658,7 @@ struct ResonancePanel: View {
             Text(L("results.resonance.mode.kekule")).tag("kekule")
         }
         .pickerStyle(.segmented)
-        .disabled(model.isLoadingResonance || model.result?.periodic == true || model.spin != 0)
+        .disabled(model.isLoadingResonance || model.result?.periodic == true)
     }
 
     private var schemePicker: some View {
@@ -687,7 +683,7 @@ struct ResonancePanel: View {
                 Text("Ros-Schuit").tag("ros_schuit")
             }
             .pickerStyle(.menu)
-            .disabled(model.isLoadingResonance || model.result?.periodic == true || model.spin != 0)
+            .disabled(model.isLoadingResonance || model.result?.periodic == true)
         }
     }
 

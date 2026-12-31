@@ -213,7 +213,7 @@ private struct ResonanceHybridCanvas: View {
                 )
             }
 
-            // 3. Draw atom labels on top
+            // 3. Draw atom labels and average formal charges on top
             for (idx, pt) in points {
                 guard let atom = atomByIdx[idx] else { continue }
                 drawAtomLabel(
@@ -224,6 +224,17 @@ private struct ResonanceHybridCanvas: View {
                     darkMode: colorScheme == .dark,
                     fontSize: atom.inSubsystem ? 13 : 10
                 )
+                if atom.inSubsystem && abs(atom.formalCharge) >= 0.08 {
+                    let signStr = atom.formalCharge > 0 ? "+" : "−"
+                    let txt = String(format: "%@%.2f", signStr, abs(atom.formalCharge))
+                    drawFormalChargePill(
+                        context: &context,
+                        text: txt,
+                        positive: atom.formalCharge > 0,
+                        at: CGPoint(x: pt.x + 15, y: pt.y - 12),
+                        darkMode: colorScheme == .dark
+                    )
+                }
             }
         }
     }
@@ -345,9 +356,14 @@ private struct ResonanceLewisCanvas: View {
             for b in structure.bonds {
                 bondCounts[b, default: 0] += 1
             }
+            let halfSet = Set(structure.halfBonds)
             var lpCounts: [Int: Int] = [:]
             for lpIdx in structure.lonePairs {
                 lpCounts[lpIdx, default: 0] += 1
+            }
+            var radCounts: [Int: Int] = [:]
+            for rIdx in structure.radicals {
+                radCounts[rIdx, default: 0] += 1
             }
 
             // Build neighbor positions for outward lone-pair placement
@@ -365,11 +381,12 @@ private struct ResonanceLewisCanvas: View {
                 }
             }
 
-            // 1. Draw σ-skeleton bonds (double or triple line when carrying 1 or 2 π bonds)
+            // 1. Draw σ-skeleton bonds (single / 1.5 / double / 2.5 / triple)
             for bond in result.skeletonBonds {
                 guard let p1 = points[bond.i], let p2 = points[bond.j] else { continue }
                 let piCount = bondCounts[bond] ?? 0
-                if result.isPiSubsystem && piCount >= 2 {
+                let hasHalf = halfSet.contains(bond)
+                if result.isPiSubsystem && (piCount >= 2 || (piCount == 1 && hasHalf)) {
                     drawTripleBond(
                         context: &context, p1: p1, p2: p2,
                         baseWidth: 1.6,
@@ -377,28 +394,31 @@ private struct ResonanceLewisCanvas: View {
                         offset: 3.7,
                         baseColor: Color.primary.opacity(0.65),
                         accentColor: accent,
-                        dashedOuter: false
+                        dashedOuter: piCount < 2
                     )
-                } else if result.isPiSubsystem && piCount == 1 {
+                } else if result.isPiSubsystem && (piCount == 1 || hasHalf) {
                     drawDoubleBond(
                         context: &context, p1: p1, p2: p2,
                         baseWidth: 1.8,
-                        accentWidth: 2.3,
+                        accentWidth: 2.2,
                         offset: 3.1,
                         baseColor: Color.primary.opacity(0.65),
                         accentColor: accent,
-                        dashedAccent: false
+                        dashedAccent: piCount == 0
                     )
                 } else {
                     let isSub = (atomByIdx[bond.i]?.inSubsystem ?? false) && (atomByIdx[bond.j]?.inSubsystem ?? false)
                     var path = Path()
                     path.move(to: p1)
                     path.addLine(to: p2)
-                    let width: CGFloat = (piCount >= 1 && !result.isPiSubsystem) ? 2.4 : (isSub ? 1.5 : 1.0)
-                    let col: Color = (piCount >= 1 && !result.isPiSubsystem)
-                        ? accent
-                        : Color.secondary.opacity(isSub ? 0.50 : 0.28)
-                    context.stroke(path, with: .color(col), lineWidth: width)
+                    if !result.isPiSubsystem && piCount >= 1 {
+                        context.stroke(path, with: .color(accent), lineWidth: 2.4)
+                    } else if !result.isPiSubsystem && hasHalf {
+                        context.stroke(path, with: .color(accent.opacity(0.85)), style: StrokeStyle(lineWidth: 2.0, dash: [4, 2.5]))
+                    } else {
+                        let col = Color.secondary.opacity(isSub ? 0.35 : 0.25)
+                        context.stroke(path, with: .color(col), lineWidth: isSub ? 1.2 : 1.0)
+                    }
                 }
             }
 
@@ -457,7 +477,44 @@ private struct ResonanceLewisCanvas: View {
                 }
             }
 
-            // 4. Draw atom labels on top
+            // 3b. Draw unpaired radical electrons (•) in bright amber
+            for (rIdx, rCount) in radCounts {
+                guard let center = points[rIdx] else { continue }
+                let nbrs = neighbors[rIdx] ?? []
+                var dx: CGFloat = 0
+                var dy: CGFloat = -1
+                if !nbrs.isEmpty {
+                    var avgX: CGFloat = 0
+                    var avgY: CGFloat = 0
+                    for np in nbrs {
+                        let vx = np.x - center.x
+                        let vy = np.y - center.y
+                        let len = max(hypot(vx, vy), 1e-4)
+                        avgX += vx / len
+                        avgY += vy / len
+                    }
+                    let len = hypot(avgX, avgY)
+                    if len > 0.05 {
+                        dx = -avgX / len
+                        dy = -avgY / len
+                    }
+                }
+                let hasLP = (lpCounts[rIdx] ?? 0) > 0
+                let baseAngles: [CGFloat] = rCount >= 2 ? [-1.05, 1.05] : [hasLP ? 1.15 : 0.0]
+                for ang in baseAngles {
+                    let c = cos(ang)
+                    let sn = sin(ang)
+                    let rdx = dx * c - dy * sn
+                    let rdy = dx * sn + dy * c
+                    let dist: CGFloat = 13.5
+                    let pt = CGPoint(x: center.x + rdx * dist, y: center.y + rdy * dist)
+                    let r: CGFloat = 3.0
+                    context.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                                 with: .color(Color(red: 0.98, green: 0.62, blue: 0.12)))
+                }
+            }
+
+            // 4. Draw atom labels and integer formal charge badges on top
             for (idx, pt) in points {
                 guard let atom = atomByIdx[idx] else { continue }
                 if !atom.inSubsystem && atom.symbol.uppercased() == "H" && atoms.count > 8 {
@@ -471,6 +528,19 @@ private struct ResonanceLewisCanvas: View {
                     darkMode: colorScheme == .dark,
                     fontSize: atom.inSubsystem ? 12 : 9.5
                 )
+                if let q = structure.formalCharges[idx], q != 0 {
+                    let text: String
+                    if q == 1 { text = "+" }
+                    else if q == -1 { text = "−" }
+                    else if q > 1 { text = "\(q)+" }
+                    else { text = "\(-q)−" }
+                    drawFormalChargeBadge(
+                        context: &context,
+                        text: text,
+                        positive: q > 0,
+                        at: CGPoint(x: pt.x + 10.5, y: pt.y - 9.5)
+                    )
+                }
             }
         }
     }
@@ -596,6 +666,51 @@ private func drawAtomLabel(
         Text(symbol)
             .font(.system(size: fontSize, weight: inSubsystem ? .bold : .medium, design: .rounded))
             .foregroundColor(textColor)
+    )
+    context.draw(resolved, at: pt, anchor: .center)
+}
+
+private func drawFormalChargeBadge(
+    context: inout GraphicsContext,
+    text: String,
+    positive: Bool,
+    at pt: CGPoint
+) {
+    let badgeColor: Color = positive
+        ? Color(red: 0.92, green: 0.30, blue: 0.22)
+        : Color(red: 0.16, green: 0.48, blue: 0.96)
+    let w: CGFloat = text.count > 1 ? 15.5 : 11.5
+    let h: CGFloat = 11.5
+    let rect = CGRect(x: pt.x - w * 0.5, y: pt.y - h * 0.5, width: w, height: h)
+    let pill = Path(roundedRect: rect, cornerRadius: h * 0.5)
+    context.fill(pill, with: .color(badgeColor))
+    let resolved = context.resolve(
+        Text(text)
+            .font(.system(size: text.count > 1 ? 7.5 : 8.5, weight: .bold, design: .rounded))
+            .foregroundColor(.white)
+    )
+    context.draw(resolved, at: pt, anchor: .center)
+}
+
+private func drawFormalChargePill(
+    context: inout GraphicsContext,
+    text: String,
+    positive: Bool,
+    at pt: CGPoint,
+    darkMode: Bool
+) {
+    let tint: Color = positive
+        ? Color(red: 0.94, green: 0.34, blue: 0.24)
+        : Color(red: 0.22, green: 0.54, blue: 0.98)
+    let rect = CGRect(x: pt.x - 16, y: pt.y - 6.5, width: 32, height: 13)
+    let pill = Path(roundedRect: rect, cornerRadius: 4.5)
+    let bg: Color = darkMode ? Color(white: 0.14) : Color.white
+    context.fill(pill, with: .color(bg.opacity(0.92)))
+    context.stroke(pill, with: .color(tint.opacity(0.85)), lineWidth: 0.8)
+    let resolved = context.resolve(
+        Text(text)
+            .font(.system(size: 8.0, weight: .semibold, design: .monospaced))
+            .foregroundColor(tint)
     )
     context.draw(resolved, at: pt, anchor: .center)
 }

@@ -5,6 +5,13 @@ directly on top of PySCF's converged mean-field wavefunction and JANPA's Natural
 Atomic Orbitals (NAOs), serving as an open-source, wavefunction-grounded
 alternative to Natural Resonance Theory (NRT).
 
+Supports:
+  - Closed-shell planar & linear (pi_x x pi_y) conjugated molecules
+  - Open-shell radicals (UHF/UKS/ROHF/ROKS, spin > 0) via exact alpha x beta WFRT
+  - Hypervalent molecules (3c-4e linear axes like ClF3/SF6/PF5/XeF2 and
+    polar-covalent tetrahedral oxyanions like SO4^2-/PO4^3-/ClO4^-)
+  - Exact per-structure formal charges and resonance-averaged formal charges
+
 References:
   1. Y. Wang, Phys. Chem. Chem. Phys. 2021, 23, 2331-2348.
   2. Y. Wang, J. Comput. Chem. 2021, 42, 412-417.
@@ -28,11 +35,30 @@ AU_TO_KCAL = 627.5094740631
 # Supported resonance weight schemes (EzReson default: P2WSO).
 WEIGHT_SCHEMES = ("p2wso", "lowdin", "mulliken", "bickelhaupt", "ros_schuit")
 
-# Maximum number of Lewis structures before automatically applying a projection
-# cutoff (or switching to Kekule mode for large pi systems) so mobile runs stay
-# responsive.
-_MAX_FULL_LEWIS = 250
 _MAX_ACTIVE_FOR_RIDGE = 200
+
+# Standard neutral valence electron counts for formal-charge calculation.
+_VALENCE_ELECTRONS: dict[str, int] = {
+    "H": 1, "HE": 2,
+    "LI": 1, "BE": 2, "B": 3, "C": 4, "N": 5, "O": 6, "F": 7, "NE": 8,
+    "NA": 1, "MG": 2, "AL": 3, "SI": 4, "P": 5, "S": 6, "CL": 7, "AR": 8,
+    "K": 1, "CA": 2, "GA": 3, "GE": 4, "AS": 5, "SE": 6, "BR": 7, "KR": 8,
+    "RB": 1, "SR": 2, "IN": 3, "SN": 4, "SB": 5, "TE": 6, "I": 7, "XE": 8,
+    "CS": 1, "BA": 2, "TL": 3, "PB": 4, "BI": 5, "PO": 6, "AT": 7, "RN": 8,
+}
+
+
+def _valence_electrons(symbol: str, atomic_number: int = 0) -> int:
+    sym = symbol.strip().upper()
+    if sym in _VALENCE_ELECTRONS:
+        return _VALENCE_ELECTRONS[sym]
+    # Fallback for transition metals / heavier elements: use Z - core electrons.
+    if atomic_number > 0:
+        for noble in (86, 54, 36, 18, 10, 2):
+            if atomic_number > noble:
+                return atomic_number - noble
+        return atomic_number
+    return 0
 
 
 def _pipek_mezey_nao(
@@ -42,19 +68,14 @@ def _pipek_mezey_nao(
     max_iter: int = 3000,
     tol: float = 1e-11,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Pipek-Mezey localization in an orthonormal NAO basis (EzReson transform.py).
-
-    Returns ``(c_lmo, e_lmo)`` where ``c_lmo`` has shape ``(n_nao, n_occ)`` and
-    ``e_lmo`` is the diagonal of ``c_lmo.T @ f_nao @ c_lmo``.
-    """
+    """Pipek-Mezey localization in an orthonormal NAO basis (EzReson transform.py)."""
     n_occ = c_occ_nao.shape[1]
     c_lmo = np.array(c_occ_nao, dtype=float, copy=True)
     if n_occ <= 1:
-        f_lmo = c_lmo.T @ f_nao @ c_lmo
-        return c_lmo, np.diag(f_lmo)
+        f_lmo = c_lmo.T @ f_nao @ c_lmo if n_occ == 1 else np.zeros((0, 0))
+        return c_lmo, np.diag(f_lmo) if n_occ == 1 else np.zeros((0,), dtype=float)
 
     n_atoms = len(ao_ix)
-    # Precompute per-atom overlap-in-LMO-basis matrices: Q[a, s, t] = c_s[a]^T c_t[a]
     q_mats = np.empty((n_atoms, n_occ, n_occ), dtype=float)
     for a, idx in enumerate(ao_ix):
         if len(idx) == 0:
@@ -94,14 +115,12 @@ def _pipek_mezey_nao(
                 c_lmo[:, s] = cg * cs + sg * ct
                 c_lmo[:, t] = -sg * cs + cg * ct
 
-                # Update Q matrices for rows/cols s and t across all atoms.
                 qs = q_mats[:, :, s].copy()
                 qt = q_mats[:, :, t].copy()
                 q_mats[:, :, s] = cg * qs + sg * qt
                 q_mats[:, :, t] = -sg * qs + cg * qt
                 q_mats[:, s, :] = q_mats[:, :, s]
                 q_mats[:, t, :] = q_mats[:, :, t]
-                # Recompute 2x2 diagonal block accurately.
                 for a, idx in enumerate(ao_ix):
                     if len(idx) == 0:
                         continue
@@ -120,12 +139,7 @@ def _pipek_mezey_nao(
 
 
 def _rao_uni(d0: np.ndarray, ao_ix: list[np.ndarray]) -> np.ndarray:
-    """Universal Resonance Atomic Orbitals (EzReson resonance.py::rao_uni).
-
-    Constructs one orthonormal RAO per atom in ``ao_ix`` by taking the
-    principal eigenvector of each atomic block of ``d0``, phase-aligned along
-    the maximum-bond-order spanning tree.
-    """
+    """Universal Resonance Atomic Orbitals (EzReson resonance.py::rao_uni)."""
     n_c = len(ao_ix)
     n_bas = d0.shape[0]
     if n_c == 0:
@@ -223,8 +237,7 @@ def _enumerate_pairings(nodes: list[int], n_pairs: int) -> list[list[tuple[int, 
     if len(nodes) < 2 * n_pairs:
         return []
     out: list[list[tuple[int, int]]] = []
-    # Choose which 2*n_pairs nodes participate, then pair the first remaining node
-    # with every partner to avoid duplicate matchings.
+
     def _pair_all(rem: tuple[int, ...], acc: list[tuple[int, int]]) -> None:
         if not rem:
             out.append(list(acc))
@@ -247,12 +260,12 @@ def _enumerate_lewis_structures(
     n_pairs: int,
     max_lp: int | None = None,
 ) -> list[tuple[tuple[int, ...], tuple[tuple[int, int], ...]]]:
-    """Enumerate all closed-shell Lewis structures ``(lps, bds)`` (0-based subsystem indices)."""
+    """Enumerate all Lewis configurations ``(1c_centers, 2c_bonds)`` (0-based subsystem indices)."""
+    if n_pairs == 0:
+        return [((), ())]
     if max_lp is None:
         max_lp = n_pairs
     max_lp = min(max_lp, n_pairs, n_at)
-    # Need at least enough remaining atoms for bonds: n_at - n_lp >= 2 * (n_pairs - n_lp)
-    # => n_lp >= 2 * n_pairs - n_at.
     min_lp = max(0, 2 * n_pairs - n_at)
     all_nodes = list(range(n_at))
     structures: list[tuple[tuple[int, ...], tuple[tuple[int, int], ...]]] = []
@@ -274,18 +287,18 @@ def _enumerate_kekule_structures(
     max_structures: int = 200,
 ) -> list[tuple[tuple[int, ...], tuple[tuple[int, int], ...]]]:
     """Enumerate Kekule structures (perfect / near-perfect matchings on ``adj``)."""
+    if n_pairs == 0:
+        return [((), ())]
     results: list[tuple[tuple[int, ...], tuple[tuple[int, int], ...]]] = []
     used = [False] * n_at
 
     if 2 * n_pairs == n_at:
-        # Classic Kekule: perfect matchings (0 lone pairs, n_pairs bonds).
         def _bt(acc: list[tuple[int, int]]) -> None:
             if len(results) >= max_structures:
                 return
             if len(acc) == n_pairs:
                 results.append(((), tuple(sorted(acc))))
                 return
-            # Pick first unmatched node with minimum available degree (MRV heuristic).
             u = -1
             best_deg = 10**9
             for i in range(n_at):
@@ -309,8 +322,6 @@ def _enumerate_kekule_structures(
         _bt([])
         return results
 
-    # General conjugated graph where n_pairs != n_at / 2 (e.g. odd-atom anion/cation
-    # or heteroatom lone-pair system): allow minimal lone pairs + bonded pairs.
     min_lp = max(0, 2 * n_pairs - n_at)
     max_lp = min(n_pairs, min_lp + 2)
     nodes = list(range(n_at))
@@ -335,7 +346,6 @@ def _enumerate_kekule_structures(
                 if used_local[u]:
                     _bt_sub(start_idx + 1, acc)
                     return
-                # Try matching u with a neighbor v > u.
                 used_local[u] = True
                 for v in adj[u]:
                     if v in used_local and not used_local[v] and v > u:
@@ -345,7 +355,6 @@ def _enumerate_kekule_structures(
                         acc.pop()
                         used_local[v] = False
                 used_local[u] = False
-                # If there are excess unused nodes, u can also remain empty (cation center).
                 rem_unmatched = sum(1 for x in rem_nodes[start_idx + 1 :] if not used_local[x])
                 if rem_unmatched >= 2 * (n_bd - len(acc)):
                     _bt_sub(start_idx + 1, acc)
@@ -370,11 +379,15 @@ def _overlap_fock_lewis(
     luo_ix: np.ndarray,
     s_luo: np.ndarray,
     f_luo: np.ndarray,
+    *,
+    spin_single: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """Overlap and Fock matrices between closed-shell Lewis determinants (EzReson wfrt.py)."""
+    """Overlap and Fock matrices between Lewis determinants (closed-shell or single-spin)."""
     n_ls, n_p = luo_ix.shape
     s_mat = np.eye(n_ls, dtype=float)
     f_mat = np.zeros((n_ls, n_ls), dtype=float)
+    if n_p == 0:
+        return s_mat, f_mat, n_ls
 
     for i in range(n_ls):
         ix_i = luo_ix[i]
@@ -383,7 +396,7 @@ def _overlap_fock_lewis(
             ix_j = luo_ix[j]
             a_mat = s_luo[np.ix_(ix_i, ix_j)]
             det_a = float(np.linalg.det(a_mat))
-            s_ij = det_a * det_a
+            s_ij = det_a if spin_single else (det_a * det_a)
             s_mat[i, j] = s_ij
             s_mat[j, i] = s_ij
 
@@ -392,11 +405,13 @@ def _overlap_fock_lewis(
             for r in range(n_p):
                 b_mat = a_mat.copy()
                 b_mat[r, :] = f_sub[r, :]
-                f_ij += det_a * float(np.linalg.det(b_mat))
+                det_b = float(np.linalg.det(b_mat))
+                f_ij += det_b if spin_single else (det_a * det_b)
             f_mat[i, j] = f_ij
             f_mat[j, i] = f_ij
 
-    f_mat *= 2.0
+    if not spin_single:
+        f_mat *= 2.0
     _, svals, _ = np.linalg.svd(s_mat)
     rank = int(np.sum(svals > 1e-6))
     return s_mat, f_mat, rank
@@ -411,15 +426,11 @@ def _compute_weights(c_vec: np.ndarray, s_mat: np.ndarray, p_vec: np.ndarray) ->
         ones = np.array([1.0], dtype=float)
         return {k: ones.copy() for k in WEIGHT_SCHEMES}
 
-    # 1. Mulliken
     w_mull = c * (s_mat @ c)
-
-    # 2. Ros-Schuit
     c2 = c * c
     c2_sum = float(np.sum(c2))
     w_rs = c2 / c2_sum if c2_sum > 0 else np.full(n, 1.0 / n)
 
-    # 3. Bickelhaupt
     w_bick = np.zeros(n, dtype=float)
     for i in range(n):
         if c[i] == 0.0:
@@ -429,7 +440,6 @@ def _compute_weights(c_vec: np.ndarray, s_mat: np.ndarray, p_vec: np.ndarray) ->
                 continue
             w_bick[i] += (2.0 * c2[i] / (c2[i] + c2[j])) * c[i] * c[j] * s_mat[i, j]
 
-    # 4. Lowdin
     evals, evecs = np.linalg.eigh(0.5 * (s_mat + s_mat.T))
     evals_clamped = np.maximum(evals, 1e-12)
     q_lowd = evecs @ np.diag(1.0 / np.sqrt(evals_clamped)) @ evecs.T
@@ -438,7 +448,6 @@ def _compute_weights(c_vec: np.ndarray, s_mat: np.ndarray, p_vec: np.ndarray) ->
     if float(np.sum(w_lowd)) > 0:
         w_lowd = w_lowd / float(np.sum(w_lowd))
 
-    # 5. P2WSO (EzReson recommended default)
     a = 1e-8
     p_sq = np.clip(p * p, 0.0, 1.0 - 1e-7)
     p_reg = 1.0 / (1.0 - p_sq + a)
@@ -521,50 +530,175 @@ def _split_linear_pi_channels(
     c_pi: np.ndarray,
     coords: np.ndarray,
     p_shells: list[tuple[int, int, int]],
-) -> list[np.ndarray]:
-    """Rotationally-invariant split of a linear molecule's pi space into (pi_1, pi_2).
-
-    Diagonalizes C_pi^T P_{e1} C_pi where P_{e1} projects onto p-orbitals along an
-    axis e1 perpendicular to the molecular axis. Because pi_1 and pi_2 are strictly
-    orthogonal, eigenvalues are ~1 for pi_1 and ~0 for pi_2 regardless of 3D
-    molecular orientation or Pipek-Mezey mixing.
-    """
+    e1_override: np.ndarray | None = None,
+    e2_override: np.ndarray | None = None,
+) -> tuple[list[np.ndarray], tuple[np.ndarray, np.ndarray] | None]:
+    """Rotationally-invariant split of a linear molecule's pi space into (pi_1, pi_2)."""
     n_nao, n_pi = c_pi.shape
-    if n_pi < 2 or coords.shape[0] < 2:
-        return [c_pi]
+    if n_pi == 0 or coords.shape[0] < 2:
+        return [c_pi], None
 
     centered = coords - np.mean(coords, axis=0)
     _, svals, vt = np.linalg.svd(centered, full_matrices=True)
-    # Must be collinear (2 atoms, or 2nd singular value near zero).
     if coords.shape[0] >= 3 and (svals.size > 1 and svals[1] > 5e-2):
-        return [c_pi]
+        return [c_pi], None
 
-    e1, e2 = _orthonormal_perp_pair(vt[0])
+    if e1_override is not None and e2_override is not None:
+        e1, e2 = e1_override, e2_override
+    else:
+        e1, e2 = _orthonormal_perp_pair(vt[0])
+
     p1 = _p_direction_projector(n_nao, p_shells, e1)
     p2 = _p_direction_projector(n_nao, p_shells, e2)
     p_perp = p1 + p2
 
-    # First filter out any pure p_sigma orbital that slipped into c_pi.
     m_perp = c_pi.T @ p_perp @ c_pi
     m_perp = 0.5 * (m_perp + m_perp.T)
     ev_perp, u_perp = np.linalg.eigh(m_perp)
     keep_pi = ev_perp > 0.70
     if not np.any(keep_pi):
-        return [c_pi]
+        return [c_pi], None
     c_pure_pi = c_pi @ u_perp[:, keep_pi]
-    if c_pure_pi.shape[1] < 2:
-        return [c_pure_pi]
 
     m1 = c_pure_pi.T @ p1 @ c_pure_pi
     m1 = 0.5 * (m1 + m1.T)
     ev1, u1 = np.linalg.eigh(m1)
     mask1 = ev1 > 0.65
     mask2 = ev1 < 0.35
-    if np.any(mask1) and np.any(mask2) and int(np.sum(mask1) + np.sum(mask2)) == c_pure_pi.shape[1]:
-        ch1 = c_pure_pi @ u1[:, mask1]
-        ch2 = c_pure_pi @ u1[:, mask2]
-        return [ch1, ch2]
-    return [c_pure_pi]
+    if int(np.sum(mask1) + np.sum(mask2)) == c_pure_pi.shape[1] and (np.any(mask1) or np.any(mask2)):
+        ch1 = c_pure_pi[:, :0] if not np.any(mask1) else (c_pure_pi @ u1[:, mask1])
+        ch2 = c_pure_pi[:, :0] if not np.any(mask2) else (c_pure_pi @ u1[:, mask2])
+        if ch1.shape[1] > 0 and ch2.shape[1] > 0:
+            return [ch1, ch2], (e1, e2)
+        if e1_override is not None:
+            return [ch1, ch2], (e1, e2)
+    return [c_pure_pi], None
+
+
+def _lmo_atom_populations(c_lmo: np.ndarray, ao_ix: list[np.ndarray]) -> np.ndarray:
+    n_lmo = c_lmo.shape[1]
+    n_atoms = len(ao_ix)
+    pops = np.zeros((n_lmo, n_atoms), dtype=float)
+    for k in range(n_lmo):
+        v2 = c_lmo[:, k] ** 2
+        norm2 = float(np.sum(v2)) or 1.0
+        for a, ix in enumerate(ao_ix):
+            pops[k, a] = float(np.sum(v2[ix])) / norm2
+    return pops
+
+
+def _detect_hypervalent_channels(
+    atoms: list[dict],
+    c_lmo: np.ndarray,
+    pops: np.ndarray,
+    bonded_orig: set[tuple[int, int]],
+) -> tuple[list[int], list[tuple[list[int], list[int]]], str] | None:
+    """Detect hypervalent 3c-4e trans axes (ClF3, SF4, PF5, XeF2, XeF4, SF6)
+    or polar-covalent tetrahedral oxyanion shells (SO4^2-, PO4^3-, ClO4^-).
+
+    Returns ``(all_atoms, [(channel_atoms, lmo_indices), ...], label)`` or ``None``.
+    """
+    n_atoms = len(atoms)
+    n_lmo = c_lmo.shape[1]
+    coords = np.array([atoms[i]["xyz"] for i in range(n_atoms)], dtype=float)
+
+    adj: dict[int, list[int]] = {i: [] for i in range(n_atoms)}
+    for i, j in bonded_orig:
+        adj[i].append(j)
+        adj[j].append(i)
+
+    # Identify candidate hypervalent central atoms:
+    #   - Period >= 3 p-block / noble gas (Z >= 14: Si, P, S, Cl, As, Se, Br, Te, I, Xe)
+    #   - Or any atom with >= 2 collinear trans heavy ligands (angle > 160 deg)
+    hyper_elements = {"SI", "P", "S", "CL", "AS", "SE", "BR", "SB", "TE", "I", "XE", "KR"}
+
+    def _sym(idx: int) -> str:
+        return str((atoms[idx].get("element") or atoms[idx].get("symbol") or "")).upper()
+
+    # Map each bonding LMO (ipr > 1.35) to its top-2 atoms.
+    bonding_by_pair: dict[tuple[int, int], list[int]] = {}
+    for k in range(n_lmo):
+        p_row = pops[k]
+        ipr = 1.0 / max(float(np.sum(p_row ** 2)), 1e-9)
+        if ipr < 1.30:
+            continue
+        top2 = np.argsort(-p_row)[:2]
+        if p_row[top2[0]] + p_row[top2[1]] > 0.78 and p_row[top2[1]] > 0.14:
+            pair = (min(int(top2[0]), int(top2[1])), max(int(top2[0]), int(top2[1])))
+            bonding_by_pair.setdefault(pair, []).append(k)
+
+    # 1. Look for collinear 3c-4e trans hypervalent axes (L1 - M - L2, angle >= 160 deg).
+    for center in range(n_atoms):
+        if _sym(center) not in hyper_elements:
+            continue
+        nbrs = [nb for nb in adj[center] if _sym(nb) != "H"]
+        if len(nbrs) < 2:
+            continue
+        trans_axes: list[tuple[int, int, list[int]]] = []
+        used_nbrs: set[int] = set()
+        for i_idx, n1 in enumerate(nbrs):
+            if n1 in used_nbrs:
+                continue
+            v1 = coords[n1] - coords[center]
+            v1 /= float(np.linalg.norm(v1)) + 1e-12
+            for n2 in nbrs[i_idx + 1 :]:
+                if n2 in used_nbrs:
+                    continue
+                v2 = coords[n2] - coords[center]
+                v2 /= float(np.linalg.norm(v2)) + 1e-12
+                if float(np.dot(v1, v2)) < -0.94:  # angle > ~160 deg
+                    p1 = (min(center, n1), max(center, n1))
+                    p2 = (min(center, n2), max(center, n2))
+                    lmos1 = bonding_by_pair.get(p1, [])
+                    lmos2 = bonding_by_pair.get(p2, [])
+                    if len(lmos1) == 1 and len(lmos2) == 1:
+                        trans_axes.append((n1, n2, sorted([lmos1[0], lmos2[0]])))
+                        used_nbrs.add(n1)
+                        used_nbrs.add(n2)
+                        break
+
+        if trans_axes:
+            all_at_set = {center}
+            ch_specs: list[tuple[list[int], list[int]]] = []
+            for n1, n2, lmo_ids in trans_axes:
+                ch_at = sorted([center, n1, n2])
+                all_at_set.update(ch_at)
+                ch_specs.append((ch_at, lmo_ids))
+            all_atoms = sorted(all_at_set)
+            n_ax = len(trans_axes)
+            tot_e = 4 * n_ax
+            if n_ax == 1:
+                label = f"Hypervalent 3c-4e σ axis ({len(all_atoms)}c-{tot_e}e)"
+            else:
+                label = f"Hypervalent {n_ax}×(3c-4e) σ axes ({len(all_atoms)}c-{tot_e}e)"
+            return all_atoms, ch_specs, label
+
+    # 2. Tetrahedral hypervalent / polar-covalent oxyanions & halides (SO4^2-, PO4^3-, ClO4^-, SiF4).
+    for center in range(n_atoms):
+        if _sym(center) not in hyper_elements:
+            continue
+        nbrs = [nb for nb in adj[center] if _sym(nb) != "H"]
+        if len(nbrs) < 3 or len(nbrs) > 4:
+            continue
+        # Ensure non-planar (planar like SO3 is handled by pi-conjugation).
+        pts = coords[[center] + nbrs]
+        pts_c = pts - np.mean(pts, axis=0)
+        _, sv, _ = np.linalg.svd(pts_c, full_matrices=False)
+        if sv.size > 2 and sv[2] < 0.15:
+            continue
+        ch_specs = []
+        for nb in sorted(nbrs):
+            pair = (min(center, nb), max(center, nb))
+            lmos = bonding_by_pair.get(pair, [])
+            if len(lmos) == 1:
+                ch_specs.append((sorted([center, nb]), lmos))
+        if len(ch_specs) == len(nbrs):
+            all_atoms = sorted([center] + nbrs)
+            tot_e = 2 * len(ch_specs)
+            label = f"Hypervalent {len(ch_specs)}×(2c-2e) polar-covalent ({len(all_atoms)}c-{tot_e}e)"
+            return all_atoms, ch_specs, label
+
+    return None
 
 
 def _detect_subsystems(
@@ -573,37 +707,34 @@ def _detect_subsystems(
     layout: _BasisLayout,
     ao_ix: list[np.ndarray],
     mol,
-) -> tuple[list[int], list[np.ndarray], str, bool]:
-    """Automatically detect the resonance subsystem ``(atom_indices_0, channel_matrices, label, is_pi)``.
+    bonded_orig: set[tuple[int, int]],
+) -> tuple[list[int], list[tuple[list[int], np.ndarray]], np.ndarray, str, bool, dict[str, Any]]:
+    """Detect active resonance channels.
 
-    Rotationally invariant for both planar pi-conjugated molecules (benzene, ozone,
-    carbonate, formamide) and linear molecules with two orthogonal pi planes
-    (CO2, CO, N2, N2O, C2H2, HCN, CH3CN), returning BOTH orthogonal pi channel
-    matrices so WFRT can compute their exact direct product (pi_1 x pi_2).
+    Returns ``(all_atoms, [(ch_atoms, c_ch), ...], active_projector_cols, label, is_pi, meta)``.
+    ``active_projector_cols`` has shape ``(n_nao, n_active_lmo)`` spanning the exact
+    active orbital subspace so spectator (inactive) LMOs can be separated cleanly
+    for formal-charge calculation and open-shell beta-spin projection.
     """
     n_atoms = len(atoms)
     n_lmo = c_lmo.shape[1]
     if n_lmo == 0 or n_atoms == 0:
-        return [], [], "none", False
+        return [], [], np.zeros((c_lmo.shape[0], 0)), "none", False, {}
 
     n_nao = c_lmo.shape[0]
     nao_l = np.array([layout.angular[i] for i in range(n_nao)], dtype=int)
     s_mask = nao_l == 0
     p_mask = nao_l == 1
     p_shells = _p_shells(mol, layout)
+    pops = _lmo_atom_populations(c_lmo, ao_ix)
 
-    pops = np.zeros((n_lmo, n_atoms), dtype=float)
     s_frac = np.zeros(n_lmo, dtype=float)
     p_frac = np.zeros(n_lmo, dtype=float)
-
     for k in range(n_lmo):
-        v = c_lmo[:, k]
-        v2 = v * v
+        v2 = c_lmo[:, k] ** 2
         norm2 = float(np.sum(v2)) or 1.0
         s_frac[k] = float(np.sum(v2[s_mask])) / norm2
         p_frac[k] = float(np.sum(v2[p_mask])) / norm2
-        for a, ix in enumerate(ao_ix):
-            pops[k, a] = float(np.sum(v2[ix])) / norm2
 
     heavy_list = sorted(
         i for i, a in enumerate(atoms) if str((a.get("element") or a.get("symbol") or "")).upper() != "H"
@@ -611,14 +742,31 @@ def _detect_subsystems(
     heavy_atoms = set(heavy_list)
     coords_all = np.array([atoms[i]["xyz"] for i in range(n_atoms)], dtype=float)
 
+    # Step 0: Check hypervalent 3c-4e trans axes / tetrahedral oxyanions FIRST
+    # when the molecule has a non-planar/T-shaped/octahedral hypervalent center
+    # (so ClF3/SF6/SO4^2- don't accidentally grab F/O lone pairs as a fake pi system).
+    hyper = _detect_hypervalent_channels(atoms, c_lmo, pops, bonded_orig)
+    if hyper is not None:
+        h_atoms, h_specs, h_label = hyper
+        # Verify it's not a simple planar pi molecule (e.g. SO2/SO3 already excluded above).
+        channels = [(ch_at, c_lmo[:, lmo_ids]) for ch_at, lmo_ids in h_specs]
+        active_ids = sorted({idx for _, lmo_ids in h_specs for idx in lmo_ids})
+        return (
+            h_atoms,
+            channels,
+            c_lmo[:, active_ids],
+            h_label,
+            False,
+            {"kind": "hypervalent", "ch_atoms_list": [ch_at for ch_at, _ in h_specs]},
+        )
+
+    # Step 1: Pure pi orbitals (s < 8%, p > 70%, on heavy atoms).
     pi_candidates: list[int] = []
     for k in range(n_lmo):
         heavy_pop = sum(pops[k, a] for a in heavy_atoms)
         if s_frac[k] < 0.08 and p_frac[k] > 0.70 and heavy_pop > 0.85:
             pi_candidates.append(k)
 
-    # 1a. Linear heavy-atom skeleton (CO2, CO, N2, C2H2, HCN, N2O):
-    #     Use exact rotationally-invariant perpendicular p-projectors (pi_1, pi_2).
     if pi_candidates and len(heavy_list) >= 2:
         h_coords = coords_all[heavy_list]
         h_centered = h_coords - np.mean(h_coords, axis=0)
@@ -628,21 +776,24 @@ def _detect_subsystems(
 
         if is_linear_heavy:
             c_pi_all = c_lmo[:, pi_candidates]
-            channels = _split_linear_pi_channels(c_pi_all, h_coords, p_shells)
-            agg = np.sum(np.hstack(channels) ** 2, axis=1)
+            ch_mats, axes_pair = _split_linear_pi_channels(c_pi_all, h_coords, p_shells)
+            agg = np.sum(np.hstack(ch_mats) ** 2, axis=1)
             atom_pops = [float(np.sum(agg[ao_ix[a]])) for a in range(n_atoms)]
             chosen_atoms = sorted(a for a in heavy_list if atom_pops[a] > 0.12)
-            if len(chosen_atoms) >= 2 and all(1 <= ch.shape[1] <= len(chosen_atoms) for ch in channels):
-                total_e = 2 * sum(ch.shape[1] for ch in channels)
-                if len(channels) == 2:
-                    label = f"πx ⊗ πy subsystem ({len(chosen_atoms)}c-{total_e}e)"
-                else:
-                    label = f"π-conjugated subsystem ({len(chosen_atoms)}c-{total_e}e)"
-                return chosen_atoms, channels, label, True
+            if len(chosen_atoms) >= 2 and all(1 <= ch.shape[1] <= len(chosen_atoms) for ch in ch_mats):
+                total_e = 2 * sum(ch.shape[1] for ch in ch_mats)
+                label = (
+                    f"πx ⊗ πy subsystem ({len(chosen_atoms)}c-{total_e}e)"
+                    if len(ch_mats) == 2
+                    else f"π-conjugated subsystem ({len(chosen_atoms)}c-{total_e}e)"
+                )
+                channels = [(chosen_atoms, ch) for ch in ch_mats]
+                meta = {"kind": "linear_pi", "axes": axes_pair, "chosen_atoms": chosen_atoms}
+                return chosen_atoms, channels, np.hstack(ch_mats), label, True, meta
 
         elif is_planar_heavy:
-            # Pure planar molecule (any 3D orientation): project onto plane normal h_vt[2].
-            p_norm = _p_direction_projector(n_nao, p_shells, h_vt[2])
+            n_vec = h_vt[2]
+            p_norm = _p_direction_projector(n_nao, p_shells, n_vec)
             planar_pi = [
                 k for k in pi_candidates
                 if float(c_lmo[:, k] @ p_norm @ c_lmo[:, k]) > 0.72
@@ -651,16 +802,15 @@ def _detect_subsystems(
                 agg = np.sum(pops[planar_pi, :], axis=0)
                 chosen_atoms = sorted(a for a in heavy_list if agg[a] > 0.12)
                 if len(chosen_atoms) >= 2 and 1 <= len(planar_pi) <= len(chosen_atoms):
+                    c_pi = c_lmo[:, planar_pi]
                     label = f"π-conjugated subsystem ({len(chosen_atoms)}c-{2 * len(planar_pi)}e)"
-                    return chosen_atoms, [c_lmo[:, planar_pi]], label, True
+                    meta = {"kind": "planar_pi", "normal": n_vec, "chosen_atoms": chosen_atoms}
+                    return chosen_atoms, [(chosen_atoms, c_pi)], c_pi, label, True, meta
 
-    # 1b. Non-planar 3D molecule containing a local planar or linear pi fragment (e.g. CH3CN, toluene).
+    # 1b. Non-planar 3D molecule with a local conjugated or linear pi fragment.
     if pi_candidates:
-        # Group pi_candidates by shared heavy-atom connectivity rather than Cartesian axis.
         adj_pi: dict[int, set[int]] = {k: set() for k in pi_candidates}
-        atom_support = {
-            k: {a for a in heavy_list if pops[k, a] > 0.12} for k in pi_candidates
-        }
+        atom_support = {k: {a for a in heavy_list if pops[k, a] > 0.12} for k in pi_candidates}
         for i_idx, k1 in enumerate(pi_candidates):
             for k2 in pi_candidates[i_idx + 1 :]:
                 if atom_support[k1] & atom_support[k2]:
@@ -692,14 +842,17 @@ def _detect_subsystems(
         if len(chosen_atoms) >= 2:
             sub_coords = coords_all[chosen_atoms]
             c_sub = c_lmo[:, best_comp]
-            channels = _split_linear_pi_channels(c_sub, sub_coords, p_shells)
-            if all(1 <= ch.shape[1] <= len(chosen_atoms) for ch in channels):
-                total_e = 2 * sum(ch.shape[1] for ch in channels)
-                if len(channels) == 2:
-                    label = f"πx ⊗ πy subsystem ({len(chosen_atoms)}c-{total_e}e)"
-                else:
-                    label = f"π-conjugated subsystem ({len(chosen_atoms)}c-{total_e}e)"
-                return chosen_atoms, channels, label, True
+            ch_mats, axes_pair = _split_linear_pi_channels(c_sub, sub_coords, p_shells)
+            if all(1 <= ch.shape[1] <= len(chosen_atoms) for ch in ch_mats):
+                total_e = 2 * sum(ch.shape[1] for ch in ch_mats)
+                label = (
+                    f"πx ⊗ πy subsystem ({len(chosen_atoms)}c-{total_e}e)"
+                    if len(ch_mats) == 2
+                    else f"π-conjugated subsystem ({len(chosen_atoms)}c-{total_e}e)"
+                )
+                channels = [(chosen_atoms, ch) for ch in ch_mats]
+                meta = {"kind": "local_pi", "axes": axes_pair, "chosen_atoms": chosen_atoms}
+                return chosen_atoms, channels, np.hstack(ch_mats), label, True, meta
 
     # Step 2: Delocalized valence LMOs (IPR > 2.05).
     ipr = np.array([1.0 / max(float(np.sum(pops[k] ** 2)), 1e-9) for k in range(n_lmo)])
@@ -708,11 +861,14 @@ def _detect_subsystems(
         agg = np.sum(pops[deloc, :], axis=0)
         chosen_atoms = sorted(a for a in range(n_atoms) if agg[a] > 0.15)
         if 2 <= len(chosen_atoms) <= 8 and len(deloc) <= len(chosen_atoms):
+            c_sel = c_lmo[:, sorted(deloc)]
             return (
                 chosen_atoms,
-                [c_lmo[:, sorted(deloc)]],
+                [(chosen_atoms, c_sel)],
+                c_sel,
                 f"Delocalized valence subsystem ({len(chosen_atoms)}c-{2 * len(deloc)}e)",
                 False,
+                {"kind": "valence", "chosen_atoms": chosen_atoms},
             )
 
     # Step 3: Small molecule fallback (e.g. H2, HF, H2O, NH3).
@@ -722,66 +878,222 @@ def _detect_subsystems(
         agg = np.sum(pops[bonding_lmos, :], axis=0)
         chosen_atoms = sorted(a for a in range(n_atoms) if agg[a] > 0.10)
         if len(chosen_atoms) >= 2 and len(bonding_lmos) <= len(chosen_atoms):
+            c_sel = c_lmo[:, bonding_lmos]
             return (
                 chosen_atoms,
-                [c_lmo[:, bonding_lmos]],
+                [(chosen_atoms, c_sel)],
+                c_sel,
                 f"Valence bonding subsystem ({len(chosen_atoms)}c-{2 * len(bonding_lmos)}e)",
                 False,
+                {"kind": "valence", "chosen_atoms": chosen_atoms},
             )
 
     top_lmos = sorted(np.argsort(-ipr)[: min(4, n_lmo)].tolist())
     agg = np.sum(pops[top_lmos, :], axis=0)
     chosen_atoms = sorted(np.argsort(-agg)[: min(5, n_atoms)].tolist())
+    c_sel = c_lmo[:, top_lmos]
     return (
         chosen_atoms,
-        [c_lmo[:, top_lmos]],
+        [(chosen_atoms, c_sel)],
+        c_sel,
         f"Top delocalized valence subsystem ({len(chosen_atoms)}c-{2 * len(top_lmos)}e)",
         False,
+        {"kind": "valence", "chosen_atoms": chosen_atoms},
     )
+
+
+def _match_beta_channels(
+    c_lmo_b: np.ndarray,
+    layout: _BasisLayout,
+    ao_ix: list[np.ndarray],
+    mol,
+    atoms: list[dict],
+    alpha_channels: list[tuple[list[int], np.ndarray]],
+    meta: dict[str, Any],
+) -> tuple[list[tuple[list[int], np.ndarray]], np.ndarray]:
+    """Extract beta-spin active channels matching the alpha-spin subsystem geometry."""
+    n_nao = c_lmo_b.shape[0]
+    n_b = c_lmo_b.shape[1]
+    if n_b == 0:
+        return [(ch_at, np.zeros((n_nao, 0))) for ch_at, _ in alpha_channels], np.zeros((n_nao, 0))
+
+    p_shells = _p_shells(mol, layout)
+    nao_l = np.array([layout.angular[i] for i in range(n_nao)], dtype=int)
+    s_mask = nao_l == 0
+    p_mask = nao_l == 1
+    pops_b = _lmo_atom_populations(c_lmo_b, ao_ix)
+    kind = meta.get("kind", "")
+
+    if kind in ("linear_pi", "local_pi") and meta.get("axes") is not None:
+        chosen_atoms = meta["chosen_atoms"]
+        e1, e2 = meta["axes"]
+        p1 = _p_direction_projector(n_nao, p_shells, e1)
+        p2 = _p_direction_projector(n_nao, p_shells, e2)
+        p_perp = p1 + p2
+        cand = []
+        for k in range(n_b):
+            v = c_lmo_b[:, k]
+            v2 = v * v
+            n2 = float(np.sum(v2)) or 1.0
+            on_sub = sum(pops_b[k, a] for a in chosen_atoms)
+            if float(np.sum(v2[s_mask])) / n2 < 0.08 and float(v @ p_perp @ v) > 0.70 and on_sub > 0.80:
+                cand.append(k)
+        if not cand:
+            return [(ch_at, np.zeros((n_nao, 0))) for ch_at, _ in alpha_channels], np.zeros((n_nao, 0))
+        coords = np.array([atoms[a]["xyz"] for a in chosen_atoms], dtype=float)
+        ch_mats, _ = _split_linear_pi_channels(c_lmo_b[:, cand], coords, p_shells, e1, e2)
+        if len(ch_mats) < len(alpha_channels):
+            ch_mats = ch_mats + [np.zeros((n_nao, 0))] * (len(alpha_channels) - len(ch_mats))
+        out = [(alpha_channels[i][0], ch_mats[i]) for i in range(len(alpha_channels))]
+        non_empty = [m for _, m in out if m.shape[1] > 0]
+        return out, (np.hstack(non_empty) if non_empty else np.zeros((n_nao, 0)))
+
+    if kind == "planar_pi" and "normal" in meta:
+        chosen_atoms = meta["chosen_atoms"]
+        p_norm = _p_direction_projector(n_nao, p_shells, meta["normal"])
+        cand = []
+        for k in range(n_b):
+            v = c_lmo_b[:, k]
+            v2 = v * v
+            n2 = float(np.sum(v2)) or 1.0
+            on_sub = sum(pops_b[k, a] for a in chosen_atoms)
+            if float(np.sum(v2[s_mask])) / n2 < 0.08 and float(np.sum(v2[p_mask])) / n2 > 0.70 and float(v @ p_norm @ v) > 0.70 and on_sub > 0.80:
+                cand.append(k)
+        c_sel = c_lmo_b[:, cand] if cand else np.zeros((n_nao, 0))
+        return [(chosen_atoms, c_sel)], c_sel
+
+    # Generic overlap matching against each alpha channel's orbital subspace.
+    used_b: set[int] = set()
+    out_channels: list[tuple[list[int], np.ndarray]] = []
+    all_selected: list[int] = []
+    for ch_at, c_a in alpha_channels:
+        if c_a.shape[1] == 0:
+            out_channels.append((ch_at, np.zeros((n_nao, 0))))
+            continue
+        p_a = c_a @ c_a.T
+        scores = [(k, float(c_lmo_b[:, k] @ p_a @ c_lmo_b[:, k])) for k in range(n_b) if k not in used_b]
+        picked = [k for k, sc in sorted(scores, key=lambda kv: -kv[1]) if sc > 0.55][: c_a.shape[1]]
+        used_b.update(picked)
+        all_selected.extend(picked)
+        out_channels.append((ch_at, c_lmo_b[:, sorted(picked)] if picked else np.zeros((n_nao, 0))))
+    c_all_b = c_lmo_b[:, sorted(all_selected)] if all_selected else np.zeros((n_nao, 0))
+    return out_channels, c_all_b
+
+
+def _spectator_electrons_per_atom(
+    c_lmo_all: np.ndarray,
+    c_active: np.ndarray,
+    ao_ix: list[np.ndarray],
+    electrons_per_orbital: float,
+) -> np.ndarray:
+    """Count integer/half-integer spectator (inactive) valence electrons owned by each atom.
+
+    Projects out the active subspace ``c_active`` from ``c_lmo_all``, then classifies
+    each remaining inactive LMO as either a 1-center lone pair (+e on top atom) or a
+    2-center bond (+e/2 on top 2 atoms). By construction, the sum across all atoms
+    equals ``electrons_per_orbital * (n_total - n_active)`` exactly.
+    """
+    n_atoms = len(ao_ix)
+    owned = np.zeros(n_atoms, dtype=float)
+    n_tot = c_lmo_all.shape[1]
+    if n_tot == 0:
+        return owned
+
+    if c_active.shape[1] > 0:
+        p_act = c_active @ c_active.T
+        # Find orbitals orthogonal to the active subspace via SVD of (I - P_act) C_all.
+        c_rem = c_lmo_all - p_act @ c_lmo_all
+        # Keep columns with significant remaining norm (> 0.5 -> inactive LMOs).
+        norms = np.linalg.norm(c_rem, axis=0)
+        inact_cols = [k for k in range(n_tot) if norms[k] > 0.50]
+        if not inact_cols:
+            return owned
+        # Orthonormalize inactive columns via symmetric orthogonalization to stay localized.
+        c_in = c_rem[:, inact_cols]
+        s_in = c_in.T @ c_in
+        ev, u = np.linalg.eigh(0.5 * (s_in + s_in.T))
+        ev = np.maximum(ev, 1e-10)
+        c_in = c_in @ (u @ np.diag(1.0 / np.sqrt(ev)) @ u.T)
+    else:
+        c_in = c_lmo_all
+
+    pops = _lmo_atom_populations(c_in, ao_ix)
+    for k in range(c_in.shape[1]):
+        row = pops[k]
+        order = np.argsort(-row)
+        if row[order[0]] >= 0.72 or n_atoms == 1:
+            owned[int(order[0])] += electrons_per_orbital
+        else:
+            owned[int(order[0])] += 0.5 * electrons_per_orbital
+            owned[int(order[1])] += 0.5 * electrons_per_orbital
+    return owned
+
+
+def _format_formal_charge_sup(q: int) -> str:
+    if q == 0:
+        return ""
+    if q == 1:
+        return "⁺"
+    if q == -1:
+        return "⁻"
+    sup = str(abs(q)).translate(str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹"))
+    return f"{sup}⁺" if q > 0 else f"{sup}⁻"
+
 
 def _format_lewis_label(
     lp_counts: dict[int, int],
-    bond_counts: dict[tuple[int, int], int],
+    rad_counts: dict[int, int],
+    bond_orders: dict[tuple[int, int], float],
+    formal_charges: dict[int, int],
     atoms: list[dict],
     bonded_orig: set[tuple[int, int]],
     is_pi: bool,
 ) -> str:
-    """Human-readable Lewis structure label using chemical bond symbols (=, ≡, –) and lone pairs."""
+    """Human-readable Lewis structure label with bond symbols (=, ≡, ··, –), radicals (•), and formal charges."""
     def _tag(orig_idx: int) -> str:
         sym = str((atoms[orig_idx].get("element") or atoms[orig_idx].get("symbol") or "?"))
-        return f"{sym}{orig_idx + 1}"
+        q = formal_charges.get(orig_idx, 0)
+        return f"{sym}{orig_idx + 1}{_format_formal_charge_sup(q)}"
 
     parts: list[str] = []
-    for a in sorted(lp_counts):
-        cnt = lp_counts[a]
-        if cnt == 1:
-            parts.append(f"{_tag(a)}:")
-        elif cnt >= 2:
-            parts.append(f"{_tag(a)}::")
-    for (a, b) in sorted(bond_counts):
-        cnt = bond_counts[(a, b)]
+    for a in sorted(set(lp_counts) | set(rad_counts)):
+        lp = lp_counts.get(a, 0)
+        rd = rad_counts.get(a, 0)
+        dots = (":" * lp) + ("•" * rd)
+        if dots:
+            parts.append(f"{_tag(a)}{dots}")
+    for (a, b) in sorted(bond_orders):
+        bo = bond_orders[(a, b)]
+        if bo <= 1e-6:
+            continue
         is_sig = (a, b) in bonded_orig
-        if is_pi and is_sig:
-            sym = "≡" if cnt >= 2 else "="
-        elif cnt >= 2:
+        tot = (1.0 + bo) if (is_pi and is_sig) else bo
+        if abs(tot - 3.0) < 0.15:
+            sym = "≡"
+        elif abs(tot - 2.5) < 0.15:
+            sym = "⩧"
+        elif abs(tot - 2.0) < 0.15:
             sym = "="
+        elif abs(tot - 1.5) < 0.15:
+            sym = "≒"
+        elif abs(tot - 0.5) < 0.15:
+            sym = "⋯"
         else:
             sym = "–"
         parts.append(f"{_tag(a)}{sym}{_tag(b)}")
+    # If an atom has a non-zero formal charge not yet shown in parts, append it.
+    shown = set(lp_counts) | set(rad_counts) | {a for pair in bond_orders for a in pair}
+    for a, q in sorted(formal_charges.items()):
+        if q != 0 and a not in shown:
+            parts.append(_tag(a))
     return "  ".join(parts) if parts else "—"
 
 
 def _subsystem_adjacency(
     atoms: list[dict],
     atom_indices: list[int],
-) -> tuple[list[list[int]], set[tuple[int, int]]]:
-    """Build covalent adjacency list (in subsystem indices) and original bonded pairs."""
-    bonds = geometry.perceive_bonds(atoms)
-    bonded_orig: set[tuple[int, int]] = set()
-    for b in bonds:
-        i, j = (int(b["i"]), int(b["j"])) if isinstance(b, dict) else (int(b[0]), int(b[1]))
-        bonded_orig.add((min(i, j), max(i, j)))
-
+    bonded_orig: set[tuple[int, int]],
+) -> list[list[int]]:
     sub_map = {orig: sub for sub, orig in enumerate(atom_indices)}
     adj: list[list[int]] = [[] for _ in atom_indices]
     for i, j in bonded_orig:
@@ -791,7 +1103,7 @@ def _subsystem_adjacency(
             adj[sj].append(si)
     for row in adj:
         row.sort()
-    return adj, bonded_orig
+    return adj
 
 
 def _project_molecule_2d(
@@ -799,7 +1111,7 @@ def _project_molecule_2d(
     chosen_atoms: list[int],
     bonded_orig: set[tuple[int, int]],
 ) -> tuple[list[dict[str, Any]], list[list[int]]]:
-    """Project 3D molecular coordinates onto the best-fit 2D plane for Lewis diagrams."""
+    """Project 3D molecular coordinates onto a clean 2D plane (with slight tilt for 3D hypervalent)."""
     n_atoms = len(atoms)
     sub_set = set(chosen_atoms)
     if n_atoms <= 28:
@@ -820,13 +1132,23 @@ def _project_molecule_2d(
     centered_sub = sub_coords - center
     if centered_sub.shape[0] >= 2:
         _, svals, vt = np.linalg.svd(centered_sub, full_matrices=True)
-        u_axis = vt[0]
-        if svals.size > 1 and svals[1] > 1e-4:
-            v_axis = vt[1]
+        # If 3D symmetric (e.g. Td SO4^2- or Oh SF6), apply a mild isometric tilt so
+        # no two ligands project on top of each other!
+        if svals.size > 2 and svals[2] > 0.25 * max(svals[0], 1e-6):
+            # Isometric-style camera basis.
+            u_axis = np.array([0.8660, -0.3536, 0.3536])
+            v_axis = np.array([0.0, 0.7071, 0.7071])
+            u_axis /= np.linalg.norm(u_axis)
+            v_axis = v_axis - np.dot(v_axis, u_axis) * u_axis
+            v_axis /= np.linalg.norm(v_axis)
         else:
-            ref = np.array([0.0, 0.0, 1.0]) if abs(u_axis[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
-            v_axis = np.cross(u_axis, ref)
-            v_axis /= np.linalg.norm(v_axis) + 1e-12
+            u_axis = vt[0]
+            if svals.size > 1 and svals[1] > 1e-4:
+                v_axis = vt[1]
+            else:
+                ref = np.array([0.0, 0.0, 1.0]) if abs(u_axis[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
+                v_axis = np.cross(u_axis, ref)
+                v_axis /= np.linalg.norm(v_axis) + 1e-12
     else:
         u_axis = np.array([1.0, 0.0, 0.0])
         v_axis = np.array([0.0, 1.0, 0.0])
@@ -867,12 +1189,36 @@ def _run_channel_wfrt(
     req_mode: str,
     scheme: str,
     max_lone_pairs: int | None,
+    *,
+    spin_single: bool = False,
 ) -> dict[str, Any]:
-    """Run EzReson WFRT on a single orthogonal orbital channel."""
+    """Run EzReson WFRT on one orthogonal channel (closed-shell or single-spin)."""
     n_at = len(chosen_atoms)
     n_p = c_sub_lmo.shape[1]
-    e_tot_lmo = 2.0 * float(np.trace(c_sub_lmo.T @ f_nao @ c_sub_lmo))
-    d0 = 2.0 * (c_sub_lmo @ c_sub_lmo.T)
+    if n_p == 0:
+        return {
+            "mode": "full",
+            "totalEnumerated": 1,
+            "rumerExcluded": 0,
+            "activeCount": 1,
+            "overlapRank": 1,
+            "reproducibility": 1.0,
+            "resonanceEnergyAu": 0.0,
+            "items": [
+                {
+                    "lps": (),
+                    "bds": (),
+                    "projection": 1.0,
+                    "coefficient": 1.0,
+                    "weights": {k: 1.0 for k in WEIGHT_SCHEMES},
+                    "re_rel_kcal": 0.0,
+                }
+            ],
+        }
+
+    scale_e = 1.0 if spin_single else 2.0
+    e_tot_lmo = scale_e * float(np.trace(c_sub_lmo.T @ f_nao @ c_sub_lmo))
+    d0 = scale_e * (c_sub_lmo @ c_sub_lmo.T)
 
     sub_ao_ix = [ao_ix[a] for a in chosen_atoms]
     c_rao = _rao_uni(d0, sub_ao_ix)
@@ -927,9 +1273,9 @@ def _run_channel_wfrt(
     projections = np.zeros(len(raw_structures), dtype=float)
     for i in range(len(raw_structures)):
         det_val = float(np.linalg.det(s_luo_lmo[luo_ix_all[i], :]))
-        projections[i] = det_val * det_val
+        projections[i] = det_val if spin_single else (det_val * det_val)
 
-    order = np.argsort(-projections)
+    order = np.argsort(-np.abs(projections))
     raw_structures = [raw_structures[i] for i in order]
     luo_ix_all = luo_ix_all[order]
     projections = projections[order]
@@ -950,14 +1296,18 @@ def _run_channel_wfrt(
     pr = projections[keep_idx].reshape(-1, 1)
     luo_ix_r = luo_ix_all[keep_idx]
 
-    sr, fr, rank = _overlap_fock_lewis(luo_ix_r, s_luo, f_luo)
+    sr, fr, rank = _overlap_fock_lewis(luo_ix_r, s_luo, f_luo, spin_single=spin_single)
     ridge_a = 1e-10
     cr = np.linalg.pinv(sr @ sr + ridge_a * np.eye(len(keep_idx))) @ sr @ pr
     norm_sq = float((cr.T @ sr @ cr).item())
     if norm_sq > 1e-15:
         cr = cr / math.sqrt(norm_sq)
 
-    reproducibility = max(0.0, min(1.0, float((pr.T @ cr).item())))
+    reprod_raw = float((pr.T @ cr).item())
+    if reprod_raw < 0.0:
+        cr = -cr
+        reprod_raw = -reprod_raw
+    reproducibility = max(0.0, min(1.0, reprod_raw))
     weights_by_scheme = _compute_weights(cr, sr, pr)
 
     er = np.diag(fr)
@@ -969,12 +1319,14 @@ def _run_channel_wfrt(
     for local_i, global_i in enumerate(keep_idx):
         lps, bds = raw_structures[global_i]
         orig_lps = tuple(sorted(chosen_atoms[a] for a in lps))
-        orig_bds = tuple(sorted((min(chosen_atoms[a], chosen_atoms[b]), max(chosen_atoms[a], chosen_atoms[b])) for a, b in bds))
+        orig_bds = tuple(
+            sorted((min(chosen_atoms[a], chosen_atoms[b]), max(chosen_atoms[a], chosen_atoms[b])) for a, b in bds)
+        )
         active_items.append(
             {
                 "lps": orig_lps,
                 "bds": orig_bds,
-                "projection": float(projections[global_i]),
+                "projection": abs(float(projections[global_i])),
                 "coefficient": float(cr[local_i, 0]),
                 "weights": {k: float(v[local_i]) for k, v in weights_by_scheme.items()},
                 "re_rel_kcal": float(re_rel_kcal[local_i]),
@@ -993,6 +1345,139 @@ def _run_channel_wfrt(
     }
 
 
+def _combine_channels(
+    channel_results: list[dict[str, Any]],
+    channel_spins: list[str],
+    scheme: str,
+    max_per_channel: int = 12,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Take the exact direct product of independent channels (spatial and/or alpha x beta),
+    merging chemically identical Lewis structures.
+
+    ``channel_spins[i]`` is ``"both"`` (closed-shell paired channel), ``"alpha"``, or ``"beta"``.
+    """
+    # Trim ultra-tiny tail structures per channel only when product would explode (> 2000).
+    trimmed_lists: list[list[dict[str, Any]]] = []
+    est_prod = 1
+    for res in channel_results:
+        est_prod *= max(1, len(res["items"]))
+    for res in channel_results:
+        items = sorted(res["items"], key=lambda it: -it["weights"][scheme])
+        if est_prod > 1500:
+            items = items[:max_per_channel]
+        trimmed_lists.append(items)
+
+    merged: dict[Any, dict[str, Any]] = {}
+    for combo in itertools.product(*trimmed_lists):
+        a_1c: dict[int, int] = {}
+        b_1c: dict[int, int] = {}
+        bond_half: dict[tuple[int, int], int] = {}  # counts in units of 0.5 bond order
+        w_prod = {k: 1.0 for k in WEIGHT_SCHEMES}
+        p_prod = 1.0
+        c_prod = 1.0
+        e_prod = 0.0
+
+        for it, sp in zip(combo, channel_spins):
+            for k in WEIGHT_SCHEMES:
+                w_prod[k] *= it["weights"][k]
+            p_prod *= it["projection"]
+            c_prod *= it["coefficient"]
+            e_prod += it["re_rel_kcal"]
+
+            if sp == "both":
+                for a in it["lps"]:
+                    a_1c[a] = a_1c.get(a, 0) + 1
+                    b_1c[a] = b_1c.get(a, 0) + 1
+                for pair in it["bds"]:
+                    bond_half[pair] = bond_half.get(pair, 0) + 2
+            elif sp == "alpha":
+                for a in it["lps"]:
+                    a_1c[a] = a_1c.get(a, 0) + 1
+                for pair in it["bds"]:
+                    bond_half[pair] = bond_half.get(pair, 0) + 1
+            else:  # beta
+                for a in it["lps"]:
+                    b_1c[a] = b_1c.get(a, 0) + 1
+                for pair in it["bds"]:
+                    bond_half[pair] = bond_half.get(pair, 0) + 1
+
+        # Pair alpha and beta 1c electrons on the same atom into lone pairs (••);
+        # leftover unpaired electrons are radicals (•).
+        lp_counts: dict[int, int] = {}
+        rad_counts: dict[int, int] = {}
+        for a in set(a_1c) | set(b_1c):
+            na = a_1c.get(a, 0)
+            nb = b_1c.get(a, 0)
+            lp = min(na, nb)
+            rd = abs(na - nb)
+            if lp > 0:
+                lp_counts[a] = lp
+            if rd > 0:
+                rad_counts[a] = rd
+
+        key = (
+            tuple(sorted(lp_counts.items())),
+            tuple(sorted(rad_counts.items())),
+            tuple(sorted(bond_half.items())),
+        )
+        if key not in merged:
+            merged[key] = {
+                "lp_counts": lp_counts,
+                "rad_counts": rad_counts,
+                "bond_half": bond_half,
+                "projection": p_prod,
+                "coefficient": c_prod,
+                "weights": w_prod,
+                "re_rel_kcal": e_prod,
+            }
+        else:
+            entry = merged[key]
+            for k in WEIGHT_SCHEMES:
+                entry["weights"][k] += w_prod[k]
+            entry["projection"] = max(entry["projection"], p_prod)
+            entry["coefficient"] = math.copysign(
+                math.hypot(entry["coefficient"], c_prod), entry["coefficient"]
+            )
+            entry["re_rel_kcal"] = min(entry["re_rel_kcal"], e_prod)
+
+    combined = list(merged.values())
+    # Renormalize weights cleanly if trimming dropped tiny tail contributions.
+    for k in WEIGHT_SCHEMES:
+        tot = sum(it["weights"][k] for it in combined)
+        if tot > 1e-12 and abs(tot - 1.0) > 1e-6:
+            for it in combined:
+                it["weights"][k] /= tot
+
+    # Shift relative energies so minimum is 0.0.
+    if combined:
+        e_min = min(it["re_rel_kcal"] for it in combined)
+        for it in combined:
+            it["re_rel_kcal"] = max(0.0, it["re_rel_kcal"] - e_min)
+
+    reprod = 1.0
+    tot_enum = 1
+    rumer_ex = 0
+    rank_prod = 1
+    re_au = 0.0
+    for res in channel_results:
+        reprod *= res["reproducibility"]
+        tot_enum *= res["totalEnumerated"]
+        rumer_ex += res["rumerExcluded"]
+        rank_prod *= res["overlapRank"]
+        re_au += res["resonanceEnergyAu"]
+
+    stats = {
+        "mode": channel_results[0]["mode"],
+        "totalEnumerated": tot_enum,
+        "rumerExcluded": rumer_ex,
+        "activeCount": len(combined),
+        "overlapRank": rank_prod,
+        "reproducibility": reprod,
+        "resonanceEnergyAu": re_au,
+    }
+    return combined, stats
+
+
 def compute(
     mf,
     atoms: list[dict],
@@ -1003,12 +1488,14 @@ def compute(
     subsystem_atoms: list[int] | None = None,
     max_structures: int = 25,
 ) -> dict[str, Any]:
-    """Run EzReson WFRT resonance analysis on a converged closed-shell mean-field object."""
+    """Run EzReson WFRT resonance analysis on a converged molecular mean-field object.
+
+    Supports both closed-shell (RHF/RKS) and open-shell (UHF/UKS/ROHF/ROKS) wavefunctions,
+    as well as linear multi-pi systems and hypervalent molecules.
+    """
     mol = mf.mol
-    if getattr(mol, "spin", 0) != 0:
-        raise ValueError(
-            "EzReson WFRT currently requires a closed-shell (RHF/RKS, spin = 0) wavefunction."
-        )
+    spin = int(getattr(mol, "spin", 0))
+    is_open_shell = spin != 0
 
     scheme = weight_scheme.lower().strip()
     if scheme not in WEIGHT_SCHEMES:
@@ -1019,155 +1506,203 @@ def compute(
     nao_basis = _build_naos(mol, overlap, sds, layout)
     nao_to_ao = nao_basis.nao_to_ao
     ao_ix = [np.where(layout.atom == a)[0].astype(int) for a in range(layout.n_atoms)]
-
-    mo_coeff = np.asarray(mf.mo_coeff, dtype=float)
-    mo_occ = np.asarray(mf.mo_occ, dtype=float)
-    if mo_coeff.ndim == 3:
-        raise ValueError("EzReson WFRT requires a restricted closed-shell wavefunction.")
-
-    occ_idx = np.where(mo_occ > 1.5)[0]
     n_core = core_orbitals.n_core_orbitals(mol)
-    val_occ_idx = occ_idx[n_core:] if len(occ_idx) > n_core else occ_idx
-    if len(val_occ_idx) == 0:
-        raise ValueError("No occupied valence orbitals available for resonance analysis.")
 
-    f_ao = np.asarray(mf.get_fock(), dtype=float)
-    f_nao = nao_to_ao @ f_ao @ nao_to_ao.T
-    f_nao = 0.5 * (f_nao + f_nao.T)
+    bonds_raw = geometry.perceive_bonds(atoms)
+    bonded_orig: set[tuple[int, int]] = set()
+    for b in bonds_raw:
+        i, j = (int(b["i"]), int(b["j"])) if isinstance(b, dict) else (int(b[0]), int(b[1]))
+        bonded_orig.add((min(i, j), max(i, j)))
 
-    c_val_ao = mo_coeff[:, val_occ_idx]
-    c_val_nao = nao_to_ao @ overlap @ c_val_ao
-    c_lmo, e_lmo = _pipek_mezey_nao(c_val_nao, f_nao, ao_ix)
-
-    if subsystem_atoms:
-        chosen_atoms = sorted({int(a) for a in subsystem_atoms if 0 <= int(a) < len(atoms)})
-        if len(chosen_atoms) < 2:
-            raise ValueError("Resonance subsystem requires at least 2 atoms.")
-        chosen_lmos = []
-        for k in range(c_lmo.shape[1]):
-            v2 = c_lmo[:, k] ** 2
-            on_sub = sum(float(np.sum(v2[ao_ix[a]])) for a in chosen_atoms)
-            if on_sub > 0.65:
-                chosen_lmos.append(k)
-        if not chosen_lmos:
-            raise ValueError("No localized valence orbitals reside on the selected atoms.")
-        lmo_channels = [c_lmo[:, chosen_lmos]]
-        sub_label = f"Custom subsystem ({len(chosen_atoms)}c-{2 * len(chosen_lmos)}e)"
-        is_pi_subsystem = False
-    else:
-        chosen_atoms, lmo_channels, sub_label, is_pi_subsystem = _detect_subsystems(
-            atoms, c_lmo, layout, ao_ix, mol
-        )
-
-    n_at = len(chosen_atoms)
-    total_pairs = sum(ch.shape[1] for ch in lmo_channels)
-    n_e = 2 * total_pairs
-    if n_at < 2 or total_pairs < 1:
-        raise ValueError("Could not identify a multi-center resonance subsystem for this molecule.")
-
-    adj, bonded_orig = _subsystem_adjacency(atoms, chosen_atoms)
     req_mode = mode.lower().strip()
     if req_mode not in ("auto", "full", "kekule"):
         req_mode = "auto"
 
-    channel_results = [
-        _run_channel_wfrt(
-            ch, f_nao, ao_ix, chosen_atoms, adj, req_mode, scheme, max_lone_pairs
+    mo_coeff = np.asarray(mf.mo_coeff, dtype=float)
+    mo_occ = np.asarray(mf.mo_occ, dtype=float)
+    f_ao_raw = mf.get_fock()
+
+    if not is_open_shell and mo_coeff.ndim == 2:
+        occ_idx = np.where(mo_occ > 1.5)[0]
+        val_occ_idx = occ_idx[n_core:] if len(occ_idx) > n_core else occ_idx
+        if len(val_occ_idx) == 0:
+            raise ValueError("No occupied valence orbitals available for resonance analysis.")
+
+        f_ao = np.asarray(f_ao_raw, dtype=float)
+        f_nao = nao_to_ao @ f_ao @ nao_to_ao.T
+        f_nao = 0.5 * (f_nao + f_nao.T)
+
+        c_val_nao = nao_to_ao @ overlap @ mo_coeff[:, val_occ_idx]
+        c_lmo, _e_lmo = _pipek_mezey_nao(c_val_nao, f_nao, ao_ix)
+
+        if subsystem_atoms:
+            chosen_atoms = sorted({int(a) for a in subsystem_atoms if 0 <= int(a) < len(atoms)})
+            if len(chosen_atoms) < 2:
+                raise ValueError("Resonance subsystem requires at least 2 atoms.")
+            chosen_lmos = [
+                k for k in range(c_lmo.shape[1])
+                if sum(float(np.sum((c_lmo[:, k] ** 2)[ao_ix[a]])) for a in chosen_atoms) > 0.65
+            ]
+            if not chosen_lmos:
+                raise ValueError("No localized valence orbitals reside on the selected atoms.")
+            c_act = c_lmo[:, chosen_lmos]
+            channels = [(chosen_atoms, c_act)]
+            sub_label = f"Custom subsystem ({len(chosen_atoms)}c-{2 * len(chosen_lmos)}e)"
+            is_pi_subsystem = False
+        else:
+            chosen_atoms, channels, c_act, sub_label, is_pi_subsystem, _meta = _detect_subsystems(
+                atoms, c_lmo, layout, ao_ix, mol, bonded_orig
+            )
+
+        n_e = 2 * sum(c_ch.shape[1] for _, c_ch in channels)
+        total_pairs = n_e // 2
+        if len(chosen_atoms) < 2 or total_pairs < 1:
+            raise ValueError("Could not identify a multi-center resonance subsystem for this molecule.")
+
+        spectator_e = _spectator_electrons_per_atom(c_lmo, c_act, ao_ix, electrons_per_orbital=2.0)
+
+        channel_results = []
+        channel_spins = []
+        for ch_atoms, c_ch in channels:
+            ch_adj = _subsystem_adjacency(atoms, ch_atoms, bonded_orig)
+            channel_results.append(
+                _run_channel_wfrt(
+                    c_ch, f_nao, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=False
+                )
+            )
+            channel_spins.append("both")
+    else:
+        # Open-shell (UHF/UKS or ROHF/ROKS): exact alpha x beta spin-separated WFRT.
+        if mo_coeff.ndim == 3:
+            c_a_ao, c_b_ao = mo_coeff[0], mo_coeff[1]
+            occ_a, occ_b = mo_occ[0], mo_occ[1]
+            f_a_ao = np.asarray(f_ao_raw[0], dtype=float)
+            f_b_ao = np.asarray(f_ao_raw[1], dtype=float)
+            idx_a = np.where(occ_a > 0.5)[0]
+            idx_b = np.where(occ_b > 0.5)[0]
+        else:
+            c_a_ao = c_b_ao = mo_coeff
+            f_a_ao = f_b_ao = np.asarray(f_ao_raw, dtype=float)
+            idx_a = np.where(mo_occ >= 0.5)[0]
+            idx_b = np.where(mo_occ >= 1.5)[0]
+
+        val_a = idx_a[n_core:] if len(idx_a) > n_core else idx_a
+        val_b = idx_b[n_core:] if len(idx_b) > n_core else idx_b
+        if len(val_a) == 0:
+            raise ValueError("No occupied alpha valence orbitals available for resonance analysis.")
+
+        f_nao_a = 0.5 * (nao_to_ao @ f_a_ao @ nao_to_ao.T + (nao_to_ao @ f_a_ao @ nao_to_ao.T).T)
+        f_nao_b = 0.5 * (nao_to_ao @ f_b_ao @ nao_to_ao.T + (nao_to_ao @ f_b_ao @ nao_to_ao.T).T)
+
+        c_lmo_a, _ = _pipek_mezey_nao(nao_to_ao @ overlap @ c_a_ao[:, val_a], f_nao_a, ao_ix)
+        c_lmo_b, _ = (
+            _pipek_mezey_nao(nao_to_ao @ overlap @ c_b_ao[:, val_b], f_nao_b, ao_ix)
+            if len(val_b) > 0
+            else (np.zeros((nao_to_ao.shape[0], 0)), np.zeros((0,)))
         )
-        for ch in lmo_channels
+
+        if subsystem_atoms:
+            chosen_atoms = sorted({int(a) for a in subsystem_atoms if 0 <= int(a) < len(atoms)})
+            if len(chosen_atoms) < 2:
+                raise ValueError("Resonance subsystem requires at least 2 atoms.")
+            lmos_a = [
+                k for k in range(c_lmo_a.shape[1])
+                if sum(float(np.sum((c_lmo_a[:, k] ** 2)[ao_ix[a]])) for a in chosen_atoms) > 0.65
+            ]
+            c_act_a = c_lmo_a[:, lmos_a]
+            alpha_channels = [(chosen_atoms, c_act_a)]
+            is_pi_subsystem = False
+            meta = {"kind": "custom", "chosen_atoms": chosen_atoms}
+        else:
+            chosen_atoms, alpha_channels, c_act_a, _base_label, is_pi_subsystem, meta = _detect_subsystems(
+                atoms, c_lmo_a, layout, ao_ix, mol, bonded_orig
+            )
+
+        beta_channels, c_act_b = _match_beta_channels(
+            c_lmo_b, layout, ao_ix, mol, atoms, alpha_channels, meta
+        )
+
+        n_e_a = sum(c_ch.shape[1] for _, c_ch in alpha_channels)
+        n_e_b = sum(c_ch.shape[1] for _, c_ch in beta_channels)
+        n_e = n_e_a + n_e_b
+        total_pairs = (n_e + 1) // 2
+        if len(chosen_atoms) < 2 or n_e < 1:
+            raise ValueError("Could not identify a multi-center open-shell resonance subsystem.")
+
+        kind = meta.get("kind", "")
+        if kind == "linear_pi" and len(alpha_channels) == 2:
+            sub_label = f"Open-shell πx ⊗ πy ({len(chosen_atoms)}c-{n_e}e, {n_e_a}α/{n_e_b}β)"
+        elif is_pi_subsystem:
+            sub_label = f"Open-shell π subsystem ({len(chosen_atoms)}c-{n_e}e, {n_e_a}α/{n_e_b}β)"
+        else:
+            sub_label = f"Open-shell valence ({len(chosen_atoms)}c-{n_e}e, {n_e_a}α/{n_e_b}β)"
+
+        spectator_e = (
+            _spectator_electrons_per_atom(c_lmo_a, c_act_a, ao_ix, electrons_per_orbital=1.0)
+            + _spectator_electrons_per_atom(c_lmo_b, c_act_b, ao_ix, electrons_per_orbital=1.0)
+        )
+
+        channel_results = []
+        channel_spins = []
+        for (ch_atoms, c_a), (_, c_b) in zip(alpha_channels, beta_channels):
+            ch_adj = _subsystem_adjacency(atoms, ch_atoms, bonded_orig)
+            channel_results.append(
+                _run_channel_wfrt(
+                    c_a, f_nao_a, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=True
+                )
+            )
+            channel_spins.append("alpha")
+            channel_results.append(
+                _run_channel_wfrt(
+                    c_b, f_nao_b, ao_ix, ch_atoms, ch_adj, req_mode, scheme, max_lone_pairs, spin_single=True
+                )
+            )
+            channel_spins.append("beta")
+
+    combined_items, stats = _combine_channels(channel_results, channel_spins, scheme)
+
+    # Valence electron counts per atom for exact formal-charge computation.
+    val_e_atom = [
+        _valence_electrons(
+            str((atoms[a].get("element") or atoms[a].get("symbol") or "")),
+            int(mol.atom_charge(a)) if a < mol.natm else 0,
+        )
+        for a in range(len(atoms))
     ]
 
-    if len(channel_results) == 1:
-        ch0 = channel_results[0]
-        effective_mode = ch0["mode"]
-        total_enumerated = ch0["totalEnumerated"]
-        rumer_excluded = ch0["rumerExcluded"]
-        active_count = ch0["activeCount"]
-        overlap_rank = ch0["overlapRank"]
-        reproducibility = ch0["reproducibility"]
-        resonance_energy_au = ch0["resonanceEnergyAu"]
-        combined_items = []
-        for it in ch0["items"]:
-            lp_counts: dict[int, int] = {}
-            for a in it["lps"]:
-                lp_counts[a] = lp_counts.get(a, 0) + 1
-            bd_counts: dict[tuple[int, int], int] = {}
-            for pair in it["bds"]:
-                bd_counts[pair] = bd_counts.get(pair, 0) + 1
-            combined_items.append(
-                {
-                    "lp_counts": lp_counts,
-                    "bd_counts": bd_counts,
-                    "lps": list(it["lps"]),
-                    "bds": [list(p) for p in it["bds"]],
-                    "projection": it["projection"],
-                    "coefficient": it["coefficient"],
-                    "weights": it["weights"],
-                    "re_rel_kcal": it["re_rel_kcal"],
-                }
-            )
-    else:
-        # Exact direct product of two orthogonal pi channels (pi_x x pi_y), merging
-        # chemically identical Lewis structures (e.g. O=C=O from pi_x-L/pi_y-R + pi_x-R/pi_y-L).
-        ch_x, ch_y = channel_results[0], channel_results[1]
-        effective_mode = ch_x["mode"]
-        total_enumerated = ch_x["totalEnumerated"] * ch_y["totalEnumerated"]
-        rumer_excluded = ch_x["rumerExcluded"] + ch_y["rumerExcluded"]
-        overlap_rank = ch_x["overlapRank"] * ch_y["overlapRank"]
-        reproducibility = ch_x["reproducibility"] * ch_y["reproducibility"]
-        resonance_energy_au = ch_x["resonanceEnergyAu"] + ch_y["resonanceEnergyAu"]
-
-        merged: dict[tuple[tuple[tuple[int, int], ...], tuple[tuple[tuple[int, int], int], ...]], dict[str, Any]] = {}
-        for ix in ch_x["items"]:
-            for iy in ch_y["items"]:
-                lp_counts = {}
-                for a in ix["lps"]:
-                    lp_counts[a] = lp_counts.get(a, 0) + 1
-                for a in iy["lps"]:
-                    lp_counts[a] = lp_counts.get(a, 0) + 1
-                bd_counts = {}
-                for pair in ix["bds"]:
-                    bd_counts[pair] = bd_counts.get(pair, 0) + 1
-                for pair in iy["bds"]:
-                    bd_counts[pair] = bd_counts.get(pair, 0) + 1
-                key = (tuple(sorted(lp_counts.items())), tuple(sorted(bd_counts.items())))
-                w_prod = {k: ix["weights"][k] * iy["weights"][k] for k in WEIGHT_SCHEMES}
-                p_prod = ix["projection"] * iy["projection"]
-                c_prod = ix["coefficient"] * iy["coefficient"]
-                e_prod = ix["re_rel_kcal"] + iy["re_rel_kcal"]
-                if key not in merged:
-                    merged[key] = {
-                        "lp_counts": lp_counts,
-                        "bd_counts": bd_counts,
-                        "lps": sorted(list(ix["lps"]) + list(iy["lps"])),
-                        "bds": [list(p) for p in sorted(list(ix["bds"]) + list(iy["bds"]))],
-                        "projection": p_prod,
-                        "coefficient": c_prod,
-                        "weights": w_prod,
-                        "re_rel_kcal": e_prod,
-                        "_w_ref": w_prod[scheme],
-                    }
-                else:
-                    entry = merged[key]
-                    for k in WEIGHT_SCHEMES:
-                        entry["weights"][k] += w_prod[k]
-                    entry["projection"] = max(entry["projection"], p_prod)
-                    entry["coefficient"] = math.copysign(
-                        math.hypot(entry["coefficient"], c_prod), entry["coefficient"]
-                    )
-                    entry["re_rel_kcal"] = min(entry["re_rel_kcal"], e_prod)
-        combined_items = list(merged.values())
-        active_count = len(combined_items)
-
-    # Resonance-weighted bond orders & average lone-pair electrons across all combined structures.
+    # Compute formal charges per structure and resonance-averaged bond orders / charges.
     res_bond_orders: dict[tuple[int, int], float] = {}
     avg_lp_electrons = {a: 0.0 for a in chosen_atoms}
+    avg_radical_electrons = {a: 0.0 for a in chosen_atoms}
+    avg_formal_charge = {a: 0.0 for a in chosen_atoms}
+
     for it in combined_items:
+        lp_counts = it["lp_counts"]
+        rad_counts = it["rad_counts"]
+        bond_half = it["bond_half"]
+        bond_orders_it = {pair: 0.5 * half for pair, half in bond_half.items()}
+        it["bond_orders"] = bond_orders_it
+
+        # Exact formal charge on each active atom: V(a) - (spectator_e[a] + active_owned[a]).
+        f_charges: dict[int, int] = {}
+        for a in chosen_atoms:
+            active_owned = 2.0 * lp_counts.get(a, 0) + 1.0 * rad_counts.get(a, 0)
+            for (i, j), bo in bond_orders_it.items():
+                if i == a or j == a:
+                    active_owned += bo
+            q_val = val_e_atom[a] - (spectator_e[a] + active_owned)
+            q_int = int(round(q_val))
+            if q_int != 0:
+                f_charges[a] = q_int
+        it["formal_charges"] = f_charges
+
         w = float(it["weights"][scheme])
-        for a, cnt in it["lp_counts"].items():
-            avg_lp_electrons[a] = avg_lp_electrons.get(a, 0.0) + 2.0 * cnt * w
-        for pair, cnt in it["bd_counts"].items():
-            res_bond_orders[pair] = res_bond_orders.get(pair, 0.0) + cnt * w
+        for a in chosen_atoms:
+            avg_lp_electrons[a] += 2.0 * lp_counts.get(a, 0) * w
+            avg_radical_electrons[a] += 1.0 * rad_counts.get(a, 0) * w
+            avg_formal_charge[a] += float(f_charges.get(a, 0)) * w
+        for pair, bo in bond_orders_it.items():
+            res_bond_orders[pair] = res_bond_orders.get(pair, 0.0) + bo * w
 
     bond_order_rows: list[dict[str, Any]] = []
     for (orig_i, orig_j), pi_bo in sorted(res_bond_orders.items(), key=lambda kv: -kv[1]):
@@ -1192,14 +1727,43 @@ def compute(
         w_sel = float(it["weights"][scheme])
         if rank_idx >= 5 and w_sel < 0.001:
             continue
+        # Expand lp_counts and rad_counts into flat index lists for JSON/Swift compatibility.
+        lps_flat: list[int] = []
+        for a, cnt in sorted(it["lp_counts"].items()):
+            lps_flat.extend([int(a)] * cnt)
+        rads_flat: list[int] = []
+        for a, cnt in sorted(it["rad_counts"].items()):
+            rads_flat.extend([int(a)] * cnt)
+        # Expand full bonds (2 half-bonds = 1 entry) + track half-bonds separately.
+        bds_flat: list[list[int]] = []
+        half_bds_flat: list[list[int]] = []
+        for (i, j), half in sorted(it["bond_half"].items()):
+            full_cnt = half // 2
+            rem_half = half % 2
+            for _ in range(full_cnt):
+                bds_flat.append([int(i), int(j)])
+            if rem_half:
+                half_bds_flat.append([int(i), int(j)])
+
+        fc_json = {str(a): int(q) for a, q in sorted(it["formal_charges"].items()) if q != 0}
+
         structure_rows.append(
             {
                 "rank": rank_idx + 1,
                 "label": _format_lewis_label(
-                    it["lp_counts"], it["bd_counts"], atoms, bonded_orig, is_pi_subsystem
+                    it["lp_counts"],
+                    it["rad_counts"],
+                    it["bond_orders"],
+                    it["formal_charges"],
+                    atoms,
+                    bonded_orig,
+                    is_pi_subsystem,
                 ),
-                "lonePairs": it["lps"],
-                "bonds": it["bds"],
+                "lonePairs": lps_flat,
+                "radicals": rads_flat,
+                "bonds": bds_flat,
+                "halfBonds": half_bds_flat,
+                "formalCharges": fc_json,
                 "projection": round(float(it["projection"]), 6),
                 "coefficient": round(float(it["coefficient"]), 6),
                 "weight": round(w_sel, 6),
@@ -1215,16 +1779,25 @@ def compute(
             "symbol": str((atoms[a].get("element") or atoms[a].get("symbol") or "?")),
             "label": f"{(atoms[a].get('element') or atoms[a].get('symbol') or '?')}{a + 1}",
             "lonePairElectrons": round(float(avg_lp_electrons.get(a, 0.0)), 3),
+            "radicalElectrons": round(float(avg_radical_electrons.get(a, 0.0)), 3),
+            "formalCharge": round(float(avg_formal_charge.get(a, 0.0)), 3),
         }
         for a in chosen_atoms
     ]
 
     layout_atoms, skeleton_bonds = _project_molecule_2d(atoms, chosen_atoms, bonded_orig)
+    # Attach average formal charge to layout atoms so the hybrid diagram can show them too.
+    for la in layout_atoms:
+        idx = la["index"]
+        la["formalCharge"] = round(float(avg_formal_charge.get(idx, 0.0)), 2)
+
+    resonance_energy_au = stats["resonanceEnergyAu"]
     resonance_energy_kcal = resonance_energy_au * AU_TO_KCAL
 
     return {
-        "mode": effective_mode,
+        "mode": stats["mode"],
         "isPiSubsystem": is_pi_subsystem,
+        "isOpenShell": is_open_shell,
         "layoutAtoms": layout_atoms,
         "skeletonBonds": skeleton_bonds,
         "weightScheme": scheme,
@@ -1233,12 +1806,12 @@ def compute(
         "atomLabels": [f"{(atoms[a].get('element') or atoms[a].get('symbol') or '?')}{a + 1}" for a in chosen_atoms],
         "electronCount": n_e,
         "pairCount": total_pairs,
-        "totalEnumerated": total_enumerated,
-        "rumerExcluded": rumer_excluded,
-        "activeCount": active_count,
-        "overlapRank": overlap_rank,
-        "reproducibility": round(reproducibility, 6),
-        "reproducibilityPercent": round(reproducibility * 100.0, 2),
+        "totalEnumerated": stats["totalEnumerated"],
+        "rumerExcluded": stats["rumerExcluded"],
+        "activeCount": stats["activeCount"],
+        "overlapRank": stats["overlapRank"],
+        "reproducibility": round(stats["reproducibility"], 6),
+        "reproducibilityPercent": round(stats["reproducibility"] * 100.0, 2),
         "resonanceEnergyAu": round(resonance_energy_au, 6),
         "resonanceEnergyKcal": round(resonance_energy_kcal, 2),
         "structures": structure_rows,

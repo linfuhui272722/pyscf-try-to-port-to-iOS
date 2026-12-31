@@ -1664,6 +1664,7 @@ struct ResonanceLayoutAtom: Identifiable {
     var x: Double
     var y: Double
     var inSubsystem: Bool
+    var formalCharge: Double
 
     init(_ json: JSONObject) {
         index = json.integer("index") ?? 0
@@ -1672,6 +1673,7 @@ struct ResonanceLayoutAtom: Identifiable {
         x = json.number("x") ?? 0
         y = json.number("y") ?? 0
         inSubsystem = json.value("inSubsystem") as Bool? ?? false
+        formalCharge = json.number("formalCharge") ?? 0
     }
 }
 
@@ -1704,7 +1706,10 @@ struct ResonanceStructure: Identifiable {
     var rank: Int
     var label: String
     var lonePairs: [Int]
+    var radicals: [Int]
     var bonds: [ResonanceBondPair]
+    var halfBonds: [ResonanceBondPair]
+    var formalCharges: [Int: Int]
     var projection: Double
     var coefficient: Double
     var weight: Double
@@ -1716,7 +1721,18 @@ struct ResonanceStructure: Identifiable {
         rank = json.integer("rank") ?? 0
         label = json.value("label") as String? ?? ""
         lonePairs = json.integers("lonePairs")
+        radicals = json.integers("radicals")
         bonds = ResonanceBondPair.parseList(json.raw["bonds"])
+        halfBonds = ResonanceBondPair.parseList(json.raw["halfBonds"])
+        var fc: [Int: Int] = [:]
+        if let rawFC = json.raw["formalCharges"] as? [String: Any] {
+            for (k, v) in rawFC {
+                if let idx = Int(k), let q = (v as? NSNumber)?.intValue ?? (v as? Int), q != 0 {
+                    fc[idx] = q
+                }
+            }
+        }
+        formalCharges = fc
         projection = json.number("projection") ?? 0
         coefficient = json.number("coefficient") ?? 0
         weight = json.number("weight") ?? 0
@@ -1750,6 +1766,7 @@ struct ResonanceBondOrder: Identifiable {
 struct ResonanceResult {
     var mode: String
     var isPiSubsystem: Bool
+    var isOpenShell: Bool
     var weightScheme: String
     var method: String
     var energy: Double
@@ -1778,6 +1795,7 @@ struct ResonanceResult {
         self.json = json
         mode = json.value("mode") as String? ?? "full"
         isPiSubsystem = json.value("isPiSubsystem") as Bool? ?? true
+        isOpenShell = json.value("isOpenShell") as Bool? ?? false
         weightScheme = json.value("weightScheme") as String? ?? "p2wso"
         method = json.value("method") as String? ?? ""
         energy = json.number("energy") ?? 0
