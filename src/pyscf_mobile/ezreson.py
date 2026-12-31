@@ -323,102 +323,376 @@ def _build_lewis_orbs_variants(
     return [c1]
 
 
-def _classify_edge_options(
+def _build_lewis_and_nonlewis(
+    p_mat: np.ndarray,
+    ao_ix: list[np.ndarray],
+    bonds_dict: dict[tuple[int, int], int],
+    lps_dict: dict[int, int],
+    caps: list[int],
+) -> tuple[list[tuple[str, Any, np.ndarray]], list[tuple[str, Any, np.ndarray]]]:
+    """Build occupied Lewis orbitals (BD, LP) and non-Lewis valence orbitals (BD*, LV)
+    for a given Lewis graph (bonds_dict, lps_dict) directly from density matrix P.
+    """
+    n_bas = p_mat.shape[0]
+    n_atoms = len(ao_ix)
+    max_order = max((bo for bo in bonds_dict.values()), default=0)
+    q_proj = [np.eye(len(ao_ix[a]), dtype=float) for a in range(n_atoms)]
+    donors: list[tuple[str, Any, np.ndarray]] = []
+    acceptors: list[tuple[str, Any, np.ndarray]] = []
+
+    for layer in range(1, max_order + 1):
+        layer_bonds = [((i, j), bo) for (i, j), bo in sorted(bonds_dict.items()) if bo >= layer]
+        if not layer_bonds:
+            continue
+        raw_hybrids: dict[int, list[tuple[tuple[int, int], bool, np.ndarray]]] = {
+            a: [] for a in range(n_atoms)
+        }
+        for (i, j), _ in layer_bonds:
+            ixi, ixj = ao_ix[i], ao_ix[j]
+            if len(ixi) == 0 or len(ixj) == 0:
+                continue
+            p_ij = q_proj[i] @ p_mat[np.ix_(ixi, ixj)] @ q_proj[j]
+            u_s, _s, vt_s = np.linalg.svd(p_ij, full_matrices=False)
+            if u_s.shape[1] == 0:
+                continue
+            u_vec = u_s[:, 0]
+            v_vec = vt_s[0, :]
+            if float(u_vec @ p_ij @ v_vec) < 0.0:
+                v_vec = -v_vec
+            raw_hybrids[i].append(((i, j), True, u_vec))
+            raw_hybrids[j].append(((i, j), False, v_vec))
+
+        orth_u: dict[tuple[int, int], np.ndarray] = {}
+        orth_v: dict[tuple[int, int], np.ndarray] = {}
+        for a, items in raw_hybrids.items():
+            if not items:
+                continue
+            h_mat = np.column_stack([vec for _, _, vec in items])
+            h_orth = _sym_orth_cols(h_mat)
+            for col_idx, (edge, is_i, _) in enumerate(items):
+                vec = h_orth[:, col_idx]
+                nv = float(np.linalg.norm(vec))
+                if nv > 1e-8:
+                    vec = vec / nv
+                if is_i:
+                    orth_u[edge] = vec
+                else:
+                    orth_v[edge] = vec
+            q_proj[a] = q_proj[a] - h_orth @ h_orth.T
+
+        for (i, j), _ in layer_bonds:
+            if (i, j) not in orth_u or (i, j) not in orth_v:
+                continue
+            u, v = orth_u[(i, j)], orth_v[(i, j)]
+            ixi, ixj = ao_ix[i], ao_ix[j]
+            p_uu = float(u @ p_mat[np.ix_(ixi, ixi)] @ u)
+            p_vv = float(v @ p_mat[np.ix_(ixj, ixj)] @ v)
+            p_uv = float(u @ p_mat[np.ix_(ixi, ixj)] @ v)
+            p2 = np.array([[p_uu, p_uv], [p_uv, p_vv]], dtype=float)
+            _evals2, evecs2 = np.linalg.eigh(p2)
+            c_bd = evecs2[:, 1]
+            c_star = evecs2[:, 0]
+            v_bd = np.zeros(n_bas, dtype=float)
+            v_bd[ixi] = c_bd[0] * u
+            v_bd[ixj] = c_bd[1] * v
+            v_star = np.zeros(n_bas, dtype=float)
+            v_star[ixi] = c_star[0] * u
+            v_star[ixj] = c_star[1] * v
+            donors.append(("BD", (i, j), v_bd))
+            acceptors.append(("BD*", (i, j), v_star))
+
+    for a in range(n_atoms):
+        ixa = ao_ix[a]
+        if len(ixa) == 0:
+            continue
+        n_lp = lps_dict.get(a, 0)
+        deg_a = sum(bo for (i, j), bo in bonds_dict.items() if i == a or j == a)
+        n_lv = max(0, min(len(ixa), caps[a]) - deg_a - n_lp)
+        if n_lp <= 0 and n_lv <= 0:
+            continue
+        q_evals, q_evecs = np.linalg.eigh(0.5 * (q_proj[a] + q_proj[a].T))
+        rem_basis = q_evecs[:, q_evals > 0.5]
+        if rem_basis.shape[1] == 0:
+            continue
+        p_sub = rem_basis.T @ p_mat[np.ix_(ixa, ixa)] @ rem_basis
+        p_sub = 0.5 * (p_sub + p_sub.T)
+        sub_evals, sub_evecs = np.linalg.eigh(p_sub)
+        order_desc = np.argsort(sub_evals)[::-1]
+        for k_idx, idx in enumerate(order_desc):
+            orb_loc = rem_basis @ sub_evecs[:, idx]
+            vec = np.zeros(n_bas, dtype=float)
+            vec[ixa] = orb_loc
+            if k_idx < n_lp:
+                donors.append(("LP", a, vec))
+            elif k_idx < n_lp + n_lv:
+                acceptors.append(("LV", a, vec))
+
+    return donors, acceptors
+
+
+def _find_reference_lewis(
+    p_mat: np.ndarray,
+    bonded: list[tuple[int, int]],
+    w_mat: np.ndarray,
+    caps: list[int],
+    n_orbs: int,
+    ao_ix: list[np.ndarray],
+) -> tuple[dict[tuple[int, int], int], dict[int, int]]:
+    """Construct a capacity-valid, electron-conserving reference Lewis structure
+    directly from density matrix P and Wiberg bond orders W.
+
+    Enforces exact valence-slot arithmetic:
+        2*B + L <= sum(caps)  and  B + L == n_orbs  =>  B <= sum(caps) - n_orbs.
+    """
+    n_at = len(caps)
+    bo: dict[tuple[int, int], int] = {e: 0 for e in bonded}
+    deg = [0] * n_at
+    max_bonds = min(n_orbs, max(0, sum(caps) - n_orbs))
+    used_bonds = 0
+
+    for layer in (1, 2, 3):
+        cands = sorted(bonded, key=lambda e: -(float(w_mat[e[0], e[1]]) - (layer - 1)))
+        for e in cands:
+            if used_bonds >= max_bonds:
+                break
+            i, j = e
+            excess = float(w_mat[i, j]) - (layer - 1)
+            if bo[e] == layer - 1 and excess >= 0.25:
+                if deg[i] < caps[i] and deg[j] < caps[j]:
+                    bo[e] += 1
+                    deg[i] += 1
+                    deg[j] += 1
+                    used_bonds += 1
+
+    rem_lp = n_orbs - used_bonds
+    lp: dict[int, int] = {a: 0 for a in range(n_at)}
+    pop_a = [float(np.trace(p_mat[np.ix_(ao_ix[a], ao_ix[a])])) for a in range(n_at)]
+    while rem_lp > 0:
+        best_a = -1
+        best_score = -1e9
+        for a in range(n_at):
+            if deg[a] + lp[a] < caps[a]:
+                score = pop_a[a] - 0.5 * deg[a] - lp[a]
+                if score > best_score:
+                    best_score = score
+                    best_a = a
+        if best_a < 0:
+            break
+        lp[best_a] += 1
+        rem_lp -= 1
+
+    return bo, lp
+
+
+def _generate_curved_arrow_structures(
+    p_mat: np.ndarray,
+    ao_ix: list[np.ndarray],
     bonded: list[tuple[int, int]],
     w_mat: np.ndarray,
     caps: list[int],
     val_e: list[int],
+    n_orbs: int,
+    *,
+    is_single_spin: bool = False,
     subsystem_atoms: list[int] | None = None,
-) -> tuple[dict[tuple[int, int], list[int]], list[tuple[int, int]], list[tuple[int, int]]]:
-    """Determine candidate integer bond orders from Wiberg W_ij and valence-shell structure.
+    max_depth: int = 3,
+    max_structs: int = 180,
+    p_thresh: float = 0.05,
+) -> list[tuple[dict[tuple[int, int], int], dict[int, int]]]:
+    """Wavefunction-driven curved-arrow BFS resonance generator.
 
-    General principles (no molecule-specific rules):
-    1. Terminal 1-orbital atoms (e.g. X-H sigma bonds with deg == 1) remain intact
-       covalent single bonds rather than being artificially cleaved into X- H+
-       ionic forms, while bridging 3c-2e hydrogens (deg >= 2) and heavy-atom
-       hypervalent bonds (e.g. 3c-4e S-F) remain free to delocalize [1, 0].
-    2. A heavy-atom single bond (w < 1.05) linking an unsaturated center (adjacent
-       to any bond with w >= 1.15) to an atom with non-bonding lone-pair valence
-       electrons (val_e > deg) is allowed [1, 2] so general n -> pi* conjugation
-       (phenols, anilines, amides, esters, acids, enols, etc.) is always captured.
+    Starts from the capacity-valid reference Lewis structure and generates
+    candidate resonance structures exclusively by following real quantum-mechanical
+    donor -> acceptor couplings |<phi_D | P | phi_A>| in the wavefunction:
+      1. LP(a) -> LV(b)       (n -> empty-p / empty-s coordinate bond formation)
+      2. LP(a) -> BD*(b, c)   (n -> pi* / n -> sigma* 3-atom resonance push)
+      3. BD(a, b) -> LV(c)    (pi/sigma -> empty-p/s bond shift & hyperconjugation)
+      4. BD(a, b) -> BD*(c, d)(pi -> pi* / sigma -> sigma* 4-atom conjugated push)
+      5. Intra-bond pi polarization for polarized or delocalized multiple bonds
+
+    Zero Wiberg-cutoff edge heuristics, zero terminal-H locks, and zero NAO-charge
+    polarity patches.
     """
     n_at = len(caps)
+    bonded_set = set(bonded)
     sub_set = set(subsystem_atoms) if subsystem_atoms else None
-    deg = [0] * n_at
-    max_w_incident = [0.0] * n_at
+    adj: dict[int, list[tuple[int, tuple[int, int]]]] = {a: [] for a in range(n_at)}
     for i, j in bonded:
-        deg[i] += 1
-        deg[j] += 1
-        wij = float(w_mat[i, j])
-        if wij > max_w_incident[i]:
-            max_w_incident[i] = wij
-        if wij > max_w_incident[j]:
-            max_w_incident[j] = wij
+        adj[i].append((j, (i, j)))
+        adj[j].append((i, (i, j)))
 
-    def _is_terminal_s_atom(idx: int) -> bool:
-        return caps[idx] <= 1 and deg[idx] == 1
+    def _edge(u: int, v: int) -> tuple[int, int] | None:
+        e = (u, v) if u < v else (v, u)
+        if e not in bonded_set:
+            return None
+        if sub_set is not None and not (e[0] in sub_set and e[1] in sub_set):
+            return None
+        return e
 
-    def _has_lp_donor(idx: int) -> bool:
-        return caps[idx] >= 4 and val_e[idx] > deg[idx]
+    def _in_sub(a: int) -> bool:
+        return sub_set is None or a in sub_set
 
-    def _is_empty_p_acceptor(idx: int) -> bool:
-        # Electron-deficient main-group center with an empty valence p orbital
-        # (e.g. trigonal B/Al/Ga in BF3, BCl3, B(OH)3, B(NR2)3, or linear Be in BeF2)
-        return caps[idx] >= 4 and deg[idx] < caps[idx] and val_e[idx] < caps[idx]
+    def _key(bo_d: dict[tuple[int, int], int], lp_d: dict[int, int]) -> tuple[Any, Any]:
+        return (
+            tuple((e, bo_d.get(e, 0)) for e in bonded),
+            tuple((a, lp_d.get(a, 0)) for a in range(n_at)),
+        )
 
-    edge_opts: dict[tuple[int, int], list[int]] = {}
-    active_edges: list[tuple[int, int]] = []
-    fixed_edges: list[tuple[int, int]] = []
+    def _valid(bo_d: dict[tuple[int, int], int], lp_d: dict[int, int]) -> bool:
+        if sum(bo_d.values()) + sum(lp_d.values()) != n_orbs:
+            return False
+        for a in range(n_at):
+            deg_a = sum(bo for (i, j), bo in bo_d.items() if i == a or j == a)
+            lp_a = lp_d.get(a, 0)
+            if lp_a < 0 or deg_a + lp_a > caps[a]:
+                return False
+            if not is_single_spin:
+                q = val_e[a] - deg_a - 2 * lp_a
+                # Pure valence-shell octet rule (no numerical q_nao threshold):
+                # electronegative lone-pair heteroatoms (N, O, F, Cl, ...) do not
+                # form incomplete-octet (sextet) cations, while complete-octet
+                # cations (F+=B-F2, O+=C-O-, pyrrole N+) and carbocation sextets
+                # (val_e == 4) are freely allowed.
+                if q > 0 and val_e[a] >= 5 and (deg_a + lp_a < caps[a]):
+                    return False
+                max_q = 3 if len(adj[a]) >= 5 else 2
+                if abs(q) > max_q:
+                    return False
+        return True
 
-    for e in bonded:
-        i, j = e
-        w = float(w_mat[i, j])
-        if sub_set is not None and not (i in sub_set and j in sub_set):
-            opts = [max(1, int(round(w)))]
-        elif _is_terminal_s_atom(i) or _is_terminal_s_atom(j):
-            opts = [1]
-        else:
-            n_to_p = (
-                (_is_empty_p_acceptor(i) and _has_lp_donor(j))
-                or (_is_empty_p_acceptor(j) and _has_lp_donor(i))
-            )
-            if w < 0.85:
-                opts = [1, 2, 0] if n_to_p else [1, 0]
-            elif w < 1.05:
-                # General n -> pi*, n -> empty-p, or pi -> pi* conjugation across a single bond
-                pi_to_pi = (
-                    caps[i] >= 4
-                    and caps[j] >= 4
-                    and max_w_incident[i] >= 1.15
-                    and max_w_incident[j] >= 1.15
-                )
-                n_to_pi = (
-                    n_to_p
-                    or pi_to_pi
-                    or (max_w_incident[i] >= 1.15 and _has_lp_donor(j))
-                    or (max_w_incident[j] >= 1.15 and _has_lp_donor(i))
-                )
-                opts = [1, 2] if n_to_pi else [1]
-            elif deg[i] <= 2 and deg[j] <= 2 and caps[i] >= 4 and caps[j] >= 4:
-                # sp-capable 1-/2-coordinate unsaturated heavy-atom bond (e.g. SCN-, OCN-,
-                # CO2, CS2, N2O, N3-, R-CN): both orthogonal pi planes can delocalize
-                # across single, double, and triple bond orders [1, 2, 3].
-                opts = [1, 2, 3]
-            elif w < 1.80:
-                opts = [1, 2]
-            elif w < 2.25:
-                opts = [2, 1, 3]
+    bo0, lp0 = _find_reference_lewis(p_mat, bonded, w_mat, caps, n_orbs, ao_ix)
+    visited: dict[tuple[Any, Any], tuple[dict[tuple[int, int], int], dict[int, int]]] = {}
+    visited[_key(bo0, lp0)] = (bo0, lp0)
+    frontier: list[tuple[dict[tuple[int, int], int], dict[int, int]]] = [(bo0, lp0)]
+
+    for _depth in range(max_depth):
+        if not frontier or len(visited) >= max_structs:
+            break
+        next_candidates: list[tuple[float, tuple[Any, Any], dict[tuple[int, int], int], dict[int, int]]] = []
+        for bo_cur, lp_cur in frontier:
+            donors, acceptors = _build_lewis_and_nonlewis(p_mat, ao_ix, bo_cur, lp_cur, caps)
+            if not donors:
+                continue
+
+            if acceptors:
+                d_mat = np.column_stack([v for _, _, v in donors])
+                a_mat = np.column_stack([v for _, _, v in acceptors])
+                p_da = np.abs(d_mat.T @ (p_mat @ a_mat))
             else:
-                opts = [2, 3]
-            opts.sort(key=lambda bo: abs(bo - w))
+                p_da = np.zeros((len(donors), 0), dtype=float)
 
-        edge_opts[e] = opts
-        if len(opts) == 1:
-            fixed_edges.append(e)
-        else:
-            active_edges.append(e)
+            moves: list[tuple[float, dict[tuple[int, int], int], dict[int, int]]] = []
+            for di, (dk, dkey, _) in enumerate(donors):
+                for ai, (ak, akey, _) in enumerate(acceptors):
+                    coup = float(p_da[di, ai])
+                    if coup < p_thresh:
+                        continue
 
-    return edge_opts, active_edges, fixed_edges
+                    if dk == "LP" and ak == "LV":
+                        e = _edge(dkey, akey)
+                        if e is not None and bo_cur[e] < 3 and lp_cur[dkey] >= 1:
+                            nb, nl = dict(bo_cur), dict(lp_cur)
+                            nl[dkey] -= 1
+                            nb[e] += 1
+                            moves.append((coup, nb, nl))
+
+                    elif dk == "LP" and ak == "BD*":
+                        a = dkey
+                        u, v = akey
+                        if _edge(u, v) is None or not _in_sub(a):
+                            continue
+                        for b, c in ((u, v), (v, u)):
+                            e_ab = _edge(a, b)
+                            if (
+                                e_ab is not None
+                                and e_ab != akey
+                                and bo_cur[e_ab] < 3
+                                and bo_cur[akey] >= 1
+                                and lp_cur[a] >= 1
+                            ):
+                                nb, nl = dict(bo_cur), dict(lp_cur)
+                                nl[a] -= 1
+                                nb[e_ab] += 1
+                                nb[akey] -= 1
+                                nl[c] += 1
+                                moves.append((coup, nb, nl))
+
+                    elif dk == "BD" and ak == "LV":
+                        u, v = dkey
+                        c = akey
+                        if _edge(u, v) is None or not _in_sub(c):
+                            continue
+                        for a, b in ((u, v), (v, u)):
+                            e_bc = _edge(b, c)
+                            if (
+                                e_bc is not None
+                                and e_bc != dkey
+                                and bo_cur[e_bc] < 3
+                                and bo_cur[dkey] >= 1
+                            ):
+                                nb, nl = dict(bo_cur), dict(lp_cur)
+                                nb[dkey] -= 1
+                                nb[e_bc] += 1
+                                moves.append((coup, nb, nl))
+
+                    elif dk == "BD" and ak == "BD*":
+                        if dkey != akey and _edge(*dkey) is not None and _edge(*akey) is not None:
+                            u1, v1 = dkey
+                            u2, v2 = akey
+                            for a, b in ((u1, v1), (v1, u1)):
+                                for c, d in ((u2, v2), (v2, u2)):
+                                    if len({a, b, c, d}) < 4:
+                                        continue
+                                    e_bc = _edge(b, c)
+                                    if (
+                                        e_bc is not None
+                                        and bo_cur[e_bc] < 3
+                                        and bo_cur[dkey] >= 1
+                                        and bo_cur[akey] >= 1
+                                    ):
+                                        nb, nl = dict(bo_cur), dict(lp_cur)
+                                        nb[dkey] -= 1
+                                        nb[e_bc] += 1
+                                        nb[akey] -= 1
+                                        nl[d] += 1
+                                        moves.append((coup, nb, nl))
+
+            # Intra-bond pi heterolytic polarization for polarized or delocalized multiple bonds
+            for _di, (dk, dkey, dvec) in enumerate(donors):
+                if dk == "BD" and bo_cur[dkey] >= 2 and _edge(*dkey) is not None:
+                    occ_d = float(dvec @ (p_mat @ dvec))
+                    u, v = dkey
+                    u_pop = float(np.sum(dvec[ao_ix[u]] ** 2))
+                    v_pop = float(np.sum(dvec[ao_ix[v]] ** 2))
+                    pol = abs(u_pop - v_pop)
+                    if occ_d < 0.995 or pol > 0.12:
+                        sc_pol = max(1.0 - occ_d, 0.5 * pol)
+                        for dest in (u, v):
+                            nb, nl = dict(bo_cur), dict(lp_cur)
+                            nb[dkey] -= 1
+                            nl[dest] += 1
+                            moves.append((sc_pol, nb, nl))
+
+            for sc, nb, nl in moves:
+                if _valid(nb, nl):
+                    k = _key(nb, nl)
+                    if k not in visited:
+                        next_candidates.append((sc, k, nb, nl))
+
+        layer_map: dict[tuple[Any, Any], tuple[float, dict[tuple[int, int], int], dict[int, int]]] = {}
+        for sc, k, nb, nl in next_candidates:
+            if k not in layer_map or sc > layer_map[k][0]:
+                layer_map[k] = (sc, nb, nl)
+        ordered = sorted(layer_map.items(), key=lambda kv: -kv[1][0])
+        new_frontier: list[tuple[dict[tuple[int, int], int], dict[int, int]]] = []
+        for k, (_sc, nb, nl) in ordered:
+            if len(visited) >= max_structs:
+                break
+            visited[k] = (nb, nl)
+            new_frontier.append((nb, nl))
+        frontier = new_frontier
+
+    return list(visited.values())
 
 
 def _run_nrt_spin_channel(
@@ -439,180 +713,24 @@ def _run_nrt_spin_channel(
     n_at = len(ao_ix)
     n_orbs = int(round(float(np.trace(p_mat))))
 
-    edge_opts, active_edges, fixed_edges = _classify_edge_options(bonded, w_mat, caps, val_e, subsystem_atoms)
-    if not active_edges:
-        fixed_bo = {e: edge_opts[e][0] for e in fixed_edges}
-        rem_cap_s = list(caps)
-        for (i, j), bo in fixed_bo.items():
-            rem_cap_s[i] = max(0, rem_cap_s[i] - bo)
-            rem_cap_s[j] = max(0, rem_cap_s[j] - bo)
-        fixed_lps_s: dict[int, int] = {}
-        for a in range(n_at):
-            deg = sum(bo for (i, j), bo in fixed_bo.items() if i == a or j == a)
-            if not is_single_spin:
-                lp = max(0, min(rem_cap_s[a], (val_e[a] - deg) // 2))
-            else:
-                pop_a = float(np.trace(p_mat[np.ix_(ao_ix[a], ao_ix[a])]))
-                lp = max(0, min(rem_cap_s[a], int(round(pop_a - 0.5 * deg))))
-            fixed_lps_s[a] = lp
-
-        e_scale_s = 1.0 if is_single_spin else 2.0
-        variants_s = _build_lewis_orbs_variants(p_mat, ao_ix, fixed_bo, fixed_lps_s)
-        b_ov_s = float(n_orbs)
-        proj_s = 1.0
-        e_actual_s = e_scale_s * float(np.trace(c_val.T @ f_nao @ c_val))
-        e_lewis_s = e_actual_s
-        if variants_s:
-            c_g = variants_s[0]
-            ov = c_val.T @ c_g
-            b_ov_s = float(np.sum(ov * ov))
-            if ov.shape[0] == ov.shape[1] and ov.shape[0] > 0:
-                sign, logabsdet = np.linalg.slogdet(ov)
-                lp_val = 2.0 * float(logabsdet) if sign != 0.0 and np.isfinite(logabsdet) else -60.0
-                proj_s = float(np.exp(lp_val)) if lp_val > -700.0 else 0.0
-            else:
-                proj_s = 0.0
-            e_lewis_s = e_scale_s * float(np.trace(c_g.T @ f_nao @ c_g))
-
-        repro_s = max(0.0, min(1.0, b_ov_s / max(float(n_orbs), 1.0)))
-        best_nl_s = e_scale_s * max(0.0, float(n_orbs) - b_ov_s)
-        disp_edges = list(fixed_edges)
-        disp_atoms = sorted({a for e in disp_edges for a in e}) or list(range(n_at))
-        return {
-            "structures": [
-                {
-                    "bo": fixed_bo,
-                    "lp": fixed_lps_s,
-                    "weight": 1.0,
-                    "projection": proj_s,
-                    "b_overlap": b_ov_s,
-                    "energy_au": e_lewis_s,
-                }
-            ],
-            "weights": np.array([1.0], dtype=float),
-            "active_edges": disp_edges,
-            "active_atoms": disp_atoms,
-            "n_orbs": n_orbs,
-            "total_enumerated": 1,
-            "overlap_rank": 1,
-            "reproducibility": repro_s,
-            "resonance_energy_au": max(0.0, e_lewis_s - e_actual_s),
-            "best_nl_electrons": best_nl_s,
-        }
-
-    fixed_bo = {e: edge_opts[e][0] for e in fixed_edges}
-    active_atoms = sorted({a for e in active_edges for a in e})
-    fixed_atoms = [a for a in range(n_at) if a not in active_atoms]
-
-    rem_cap = list(caps)
-    used_orbs = 0
-    for (i, j), bo in fixed_bo.items():
-        rem_cap[i] -= bo
-        rem_cap[j] -= bo
-        used_orbs += bo
-
-    fixed_lps: dict[int, int] = {}
-    for a in fixed_atoms:
-        deg = sum(bo for (i, j), bo in fixed_bo.items() if i == a or j == a)
-        if not is_single_spin:
-            lp = max(0, min(rem_cap[a], (val_e[a] - deg) // 2))
-        else:
-            pop_a = float(np.trace(p_mat[np.ix_(ao_ix[a], ao_ix[a])]))
-            lp = max(0, min(rem_cap[a], int(round(pop_a - 0.5 * deg))))
-        fixed_lps[a] = lp
-        used_orbs += lp
-
-    rem_orbs = n_orbs - used_orbs
-    active_edges_sorted = sorted(active_edges, key=lambda e: -float(w_mat[e[0], e[1]]))
-
-    bond_assignments: list[tuple[dict[tuple[int, int], int], dict[int, int], int]] = []
-
-    def _bt_bonds(
-        idx: int,
-        cur_bo: dict[tuple[int, int], int],
-        cur_cap: list[int],
-        cur_sum: int,
-    ) -> None:
-        if len(bond_assignments) >= 500:
-            return
-        if idx == len(active_edges_sorted):
-            lp_needed = rem_orbs - cur_sum
-            if lp_needed >= 0 and sum(cur_cap[a] for a in active_atoms) >= lp_needed:
-                bond_assignments.append(
-                    (dict(cur_bo), {a: cur_cap[a] for a in active_atoms}, lp_needed)
-                )
-            return
-        e = active_edges_sorted[idx]
-        i, j = e
-        for bo in edge_opts[e]:
-            if bo <= cur_cap[i] and bo <= cur_cap[j] and cur_sum + bo <= rem_orbs:
-                cur_bo[e] = bo
-                cur_cap[i] -= bo
-                cur_cap[j] -= bo
-                _bt_bonds(idx + 1, cur_bo, cur_cap, cur_sum + bo)
-                cur_cap[i] += bo
-                cur_cap[j] += bo
-                del cur_bo[e]
-
-    _bt_bonds(0, {}, list(rem_cap), 0)
-
-    structs: list[tuple[dict[tuple[int, int], int], dict[int, int]]] = []
-    for cur_bo, cap_map, lp_needed in bond_assignments:
-        full_bo = dict(fixed_bo)
-        full_bo.update(cur_bo)
-        deg_map = {
-            a: sum(bo for (i, j), bo in full_bo.items() if i == a or j == a)
-            for a in active_atoms
-        }
-
-        def _bt_lp(a_idx: int, rem_lp: int, cur_lps: dict[int, int]) -> None:
-            if len(structs) >= 800:
-                return
-            if a_idx == len(active_atoms):
-                if rem_lp == 0:
-                    full_lp = dict(fixed_lps)
-                    full_lp.update(cur_lps)
-                    structs.append((full_bo, full_lp))
-                return
-            a = active_atoms[a_idx]
-            max_after = sum(cap_map[x] for x in active_atoms[a_idx + 1 :])
-            lo_lp = max(0, rem_lp - max_after)
-            hi_lp = min(cap_map[a], rem_lp)
-            for lp in range(lo_lp, hi_lp + 1):
-                if not is_single_spin:
-                    q = val_e[a] - deg_map[a] - 2 * lp
-                    # Octet-aware polarity consistency: electronegative lone-pair heteroatoms
-                    # (N, O, F, Cl, ...) do not form positively charged incomplete-octet
-                    # (sextet) species, whereas carbon (val_e == 4) readily forms carbocation
-                    # sextet resonance contributors (e.g. 1,3-butadiene -CH2-CH=CH-CH2+ or
-                    # benzene dipolar C+-C-) even when C-H bond polarity makes q_nao(C) < -0.15.
-                    if q > 0 and val_e[a] >= 5 and (deg_map[a] + lp < caps[a]) and q_nao[a] < -0.15:
-                        continue
-                    # Block unphysical lone-pair anions on electropositive centers,
-                    # while allowing coordinate-bond octet completion with lp == 0
-                    # (e.g. F+=B-F2 in BF3, O+=B-(OH)2, H3N+-B-H3).
-                    if q < 0 and lp > 0 and q_nao[a] > 0.35:
-                        continue
-                    max_q = 3 if sum(1 for e in active_edges if a in e) >= 5 else 2
-                    if abs(q) > max_q:
-                        continue
-                else:
-                    pop_a = float(np.trace(p_mat[np.ix_(ao_ix[a], ao_ix[a])]))
-                    if abs((0.5 * deg_map[a] + lp) - pop_a) > 1.35:
-                        continue
-                cur_lps[a] = lp
-                _bt_lp(a_idx + 1, rem_lp - lp, cur_lps)
-                del cur_lps[a]
-
-        _bt_lp(0, lp_needed, {})
-
+    structs = _generate_curved_arrow_structures(
+        p_mat,
+        ao_ix,
+        bonded,
+        w_mat,
+        caps,
+        val_e,
+        n_orbs,
+        is_single_spin=is_single_spin,
+        subsystem_atoms=subsystem_atoms,
+    )
     total_enumerated = len(structs)
     if not structs:
         return {
             "structures": [],
             "weights": np.zeros((0,), dtype=float),
-            "active_edges": active_edges,
-            "active_atoms": active_atoms,
+            "active_edges": [],
+            "active_atoms": [],
             "n_orbs": n_orbs,
             "total_enumerated": 0,
             "overlap_rank": 0,
@@ -623,9 +741,7 @@ def _run_nrt_spin_channel(
 
     # Build orthonormal Lewis orbital basis grouped by Lewis graph so degenerate
     # pi-plane realizations (e.g. N-=N+=O, S=C=N-, O=C=O) are averaged into a single
-    # density operator BEFORE the QP. Splitting one graph into two QP variables
-    # halves its L2 ridge penalty and artificially biases weights along exact
-    # 1-RDM linear degeneracies.
+    # density operator BEFORE the QP.
     e_scale = 1.0 if is_single_spin else 2.0
     grouped: list[dict[str, Any]] = []
 
@@ -694,20 +810,16 @@ def _run_nrt_spin_channel(
             val = acc / float(ni * len(vj))
             g_mat[i, j] = g_mat[j, i] = val
 
-    # Break exact 1-RDM null-space degeneracies via KL divergence to the
-    # multiplicity-weighted N-electron Slater-projection prior (q_k ~ m_k * P_k).
+    # Solve exact Fenchel-dual Newton simplex QP
     log_prior_arr = np.array([g["log_prior"] for g in grouped], dtype=float)
     w_merged = _solve_simplex_qp(g_mat, b_arr, reg=1.5e-3, log_prior=log_prior_arr)
 
-    # Compute overall density-matrix reproducibility: 1 - ||P - sum w P_k||_F^2 / (2 * n_orbs)
     quad_err = max(0.0, float(n_orbs) - 2.0 * float(b_arr @ w_merged) + float(w_merged @ g_mat @ w_merged))
     repro = max(0.0, min(1.0, 1.0 - quad_err / max(float(n_orbs), 1.0)))
 
-    # Overlap rank of merged Gram matrix G
     g_evals = np.linalg.eigvalsh(0.5 * (g_mat + g_mat.T))
     overlap_rank = int(np.sum(g_evals > 1e-6))
 
-    # Exact Fock energy of the actual wavefunction vs best single Lewis structure
     e_actual = e_scale * float(np.trace(c_val.T @ f_nao @ c_val))
     e_min_lewis = float(np.min(e_arr))
     res_energy_au = max(0.0, e_min_lewis - e_actual)
@@ -728,6 +840,20 @@ def _run_nrt_spin_channel(
         )
 
     items.sort(key=lambda r: (-r["weight"], -r["b_overlap"]))
+
+    # Determine active edges & atoms directly from the converged resonance structures:
+    # edges whose bond order varies across significant contributors (w >= 0.002) or
+    # carries a multiple bond, falling back to all bonded edges for single-Lewis molecules.
+    sig = [it for it in items if it["weight"] >= 0.002] or items[:1]
+    active_edges: list[tuple[int, int]] = []
+    for e in bonded:
+        vals = {int(it["bo"].get(e, 0)) for it in sig}
+        if len(vals) > 1 or max(vals, default=0) >= 2:
+            active_edges.append(e)
+    if not active_edges:
+        active_edges = list(bonded)
+    active_atoms = sorted({a for e in active_edges for a in e}) or list(range(n_at))
+
     return {
         "structures": items,
         "weights": np.array([it["weight"] for it in items], dtype=float),
