@@ -13,6 +13,8 @@ Swift bridge only ever has to deal with ``Codable`` structs.
 
 from __future__ import annotations
 
+from . import spectroscopy as spectroscopy_module
+
 import contextlib
 import importlib
 import io
@@ -1756,6 +1758,56 @@ def run_ezreson(params: dict) -> dict:
     }
 
 
+def run_ir(params: dict) -> dict:
+    """First-principles harmonic IR frequencies & analytical intensities."""
+    start = time.perf_counter()
+    if periodic.is_periodic(params):
+        raise ValueError(
+            "IR vibrational spectroscopy is defined for finite molecules; "
+            "it is not computed for a periodic cell"
+        )
+    mf, atoms, basis, method, _log = _run_mean_field(params)
+    if _is_periodic(mf):
+        raise ValueError(
+            "IR vibrational spectroscopy is defined for finite molecules; "
+            "it is not computed for a periodic cell"
+        )
+    analysis = spectroscopy_module.run_ir(mf, atoms, params)
+    wall_ms = (time.perf_counter() - start) * 1000.0
+    return {
+        "ok": True,
+        "method": f"{method}/{basis}",
+        "energy": round(float(mf.e_tot), 10),
+        "wallTimeMs": round(wall_ms, 3),
+        **analysis,
+    }
+
+
+def run_nmr(params: dict) -> dict:
+    """First-principles GIAO 1H and 13C NMR chemical shifts."""
+    start = time.perf_counter()
+    if periodic.is_periodic(params):
+        raise ValueError(
+            "GIAO NMR spectroscopy is defined for finite molecules; "
+            "it is not computed for a periodic cell"
+        )
+    mf, atoms, basis, method, _log = _run_mean_field(params)
+    if _is_periodic(mf):
+        raise ValueError(
+            "GIAO NMR spectroscopy is defined for finite molecules; "
+            "it is not computed for a periodic cell"
+        )
+    analysis = spectroscopy_module.run_nmr(mf, atoms, params)
+    wall_ms = (time.perf_counter() - start) * 1000.0
+    return {
+        "ok": True,
+        "method": f"{method}/{basis}",
+        "energy": round(float(mf.e_tot), 10),
+        "wallTimeMs": round(wall_ms, 3),
+        **analysis,
+    }
+
+
 def analyse_geometry(params: dict) -> dict:
     atoms = _coerce_atoms(params["atoms"])
     return {"ok": True, **geometry.describe(atoms)}
@@ -2471,6 +2523,8 @@ def dispatch(method: str, params: dict) -> dict:
         "perturbation": run_e2,
         "ezreson": run_ezreson,
         "resonance": run_ezreson,
+        "ir": run_ir,
+        "nmr": run_nmr,
         # The method name is the default variant, so "lpo" does not need an
         # explicit kind while "clpo" can still be asked for anything.
         "lpo": lambda params: run_localized_orbitals({**params, "kind": params.get("kind", "lpo")}),

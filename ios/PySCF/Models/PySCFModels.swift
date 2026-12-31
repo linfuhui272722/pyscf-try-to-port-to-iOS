@@ -1932,3 +1932,191 @@ struct SolventSummary: Hashable {
 
     var energyKcal: Double { energy * 627.509474 }
 }
+
+
+// MARK: - IR & NMR Spectroscopy Results
+
+struct IRMode: Identifiable, Hashable {
+    var id: Int { index }
+    let index: Int
+    let frequencyCm1: Double
+    let intensityKmMol: Double
+    let bond: String
+    let motion: String
+    let bondOrder: Int
+    let isSingleBond: Bool
+    let assignmentEn: String
+    let assignmentZh: String
+    let atoms: [Int]
+    let annotateOnChart: Bool
+    let chartLabel: String
+
+    init(_ raw: [String: Any]) {
+        self.index = (raw["index"] as? NSNumber)?.intValue ?? 0
+        self.frequencyCm1 = (raw["frequencyCm1"] as? NSNumber)?.doubleValue ?? 0
+        self.intensityKmMol = (raw["intensityKmMol"] as? NSNumber)?.doubleValue ?? 0
+        self.bond = raw["bond"] as? String ?? ""
+        self.motion = raw["motion"] as? String ?? "stretch"
+        self.bondOrder = (raw["bondOrder"] as? NSNumber)?.intValue ?? 1
+        self.isSingleBond = (raw["isSingleBond"] as? NSNumber)?.boolValue ?? true
+        self.assignmentEn = raw["assignmentEn"] as? String ?? ""
+        self.assignmentZh = raw["assignmentZh"] as? String ?? ""
+        self.atoms = (raw["atoms"] as? [NSNumber])?.map { $0.intValue } ?? []
+        self.annotateOnChart = (raw["annotateOnChart"] as? NSNumber)?.boolValue ?? false
+        self.chartLabel = raw["chartLabel"] as? String ?? ""
+    }
+}
+
+struct IRResult {
+    init(_ json: JSONObject) { self.init(json.raw) }
+    let method: String
+    let energy: Double
+    let wallTimeMs: Double
+    let imaginaryCount: Int
+    let zpeHa: Double
+    let fwhmCm1: Double
+    let wavenumberMin: Double
+    let wavenumberMax: Double
+    let wavenumbers: [Double]
+    let transmittance: [Double]
+    let modes: [IRMode]
+    let annotatedCount: Int
+
+    init(_ raw: [String: Any]) {
+        self.method = raw["method"] as? String ?? ""
+        self.energy = (raw["energy"] as? NSNumber)?.doubleValue ?? 0
+        self.wallTimeMs = (raw["wallTimeMs"] as? NSNumber)?.doubleValue ?? 0
+        self.imaginaryCount = (raw["imaginaryCount"] as? NSNumber)?.intValue ?? 0
+        self.zpeHa = (raw["zpeHa"] as? NSNumber)?.doubleValue ?? 0
+        self.fwhmCm1 = (raw["fwhmCm1"] as? NSNumber)?.doubleValue ?? 24.0
+        self.wavenumberMin = (raw["wavenumberMin"] as? NSNumber)?.doubleValue ?? 400.0
+        self.wavenumberMax = (raw["wavenumberMax"] as? NSNumber)?.doubleValue ?? 4000.0
+        let spec = raw["spectrum"] as? [String: Any] ?? [:]
+        self.wavenumbers = (spec["wavenumbers"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+        self.transmittance = (spec["transmittance"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+        let rawModes = raw["modes"] as? [[String: Any]] ?? []
+        self.modes = rawModes.map { IRMode($0) }
+        self.annotatedCount = (raw["annotatedCount"] as? NSNumber)?.intValue ?? 0
+    }
+}
+
+struct NMRPeak: Identifiable, Hashable {
+    var id: Int { groupId }
+    let groupId: Int
+    let label: String
+    let element: String
+    let deltaPpm: Double
+    let shieldingPpm: Double
+    let integration: Int
+    let multiplicity: String
+    let jHz: Double
+    let atomIndices: [Int]
+    let environmentEn: String
+    let environmentZh: String
+
+    init(_ raw: [String: Any]) {
+        self.groupId = (raw["groupId"] as? NSNumber)?.intValue ?? 0
+        self.label = raw["label"] as? String ?? ""
+        self.element = raw["element"] as? String ?? ""
+        self.deltaPpm = (raw["deltaPpm"] as? NSNumber)?.doubleValue ?? 0
+        self.shieldingPpm = (raw["shieldingPpm"] as? NSNumber)?.doubleValue ?? 0
+        self.integration = (raw["integration"] as? NSNumber)?.intValue ?? 1
+        self.multiplicity = raw["multiplicity"] as? String ?? "s"
+        self.jHz = (raw["jHz"] as? NSNumber)?.doubleValue ?? 0
+        self.atomIndices = (raw["atomIndices"] as? [NSNumber])?.map { $0.intValue } ?? []
+        self.environmentEn = raw["environmentEn"] as? String ?? ""
+        self.environmentZh = raw["environmentZh"] as? String ?? ""
+    }
+}
+
+struct NMRSpectrumCurve {
+    let ppmMin: Double
+    let ppmMax: Double
+    let ppm: [Double]
+    let intensity: [Double]
+
+    init(_ raw: [String: Any]) {
+        self.ppmMin = (raw["ppmMin"] as? NSNumber)?.doubleValue ?? 0
+        self.ppmMax = (raw["ppmMax"] as? NSNumber)?.doubleValue ?? 12
+        self.ppm = (raw["ppm"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+        self.intensity = (raw["intensity"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+    }
+}
+
+struct NMRNucleusData {
+    let available: Bool
+    let peaks: [NMRPeak]
+    let spectrum: NMRSpectrumCurve
+
+    init(_ raw: [String: Any]) {
+        self.available = (raw["available"] as? NSNumber)?.boolValue ?? false
+        let rawPeaks = raw["peaks"] as? [[String: Any]] ?? []
+        self.peaks = rawPeaks.map { NMRPeak($0) }
+        self.spectrum = NMRSpectrumCurve(raw["spectrum"] as? [String: Any] ?? [:])
+    }
+}
+
+struct NMRStructureAtom: Identifiable {
+    var id: Int { index }
+    let index: Int
+    let symbol: String
+    let x: Double
+    let y: Double
+    let deltaPpm: Double?
+    let shieldingPpm: Double
+    let groupId: Int?
+
+    init(_ raw: [String: Any]) {
+        self.index = (raw["index"] as? NSNumber)?.intValue ?? 0
+        self.symbol = raw["symbol"] as? String ?? ""
+        self.x = (raw["x"] as? NSNumber)?.doubleValue ?? 0
+        self.y = (raw["y"] as? NSNumber)?.doubleValue ?? 0
+        self.deltaPpm = (raw["deltaPpm"] as? NSNumber)?.doubleValue
+        self.shieldingPpm = (raw["shieldingPpm"] as? NSNumber)?.doubleValue ?? 0
+        self.groupId = (raw["groupId"] as? NSNumber)?.intValue
+    }
+}
+
+struct NMRStructureBond: Identifiable {
+    var id: String { "\(a)-\(b)" }
+    let a: Int
+    let b: Int
+    let order: Int
+
+    init(_ raw: [String: Any]) {
+        self.a = (raw["a"] as? NSNumber)?.intValue ?? 0
+        self.b = (raw["b"] as? NSNumber)?.intValue ?? 0
+        self.order = (raw["order"] as? NSNumber)?.intValue ?? 1
+    }
+}
+
+struct NMRResult {
+    init(_ json: JSONObject) { self.init(json.raw) }
+    let method: String
+    let energy: Double
+    let wallTimeMs: Double
+    let tmsHShielding: Double
+    let tmsCShielding: Double
+    let spectrometerMHz: Double
+    let proton: NMRNucleusData
+    let carbon: NMRNucleusData
+    let structureAtoms: [NMRStructureAtom]
+    let structureBonds: [NMRStructureBond]
+
+    init(_ raw: [String: Any]) {
+        self.method = raw["method"] as? String ?? ""
+        self.energy = (raw["energy"] as? NSNumber)?.doubleValue ?? 0
+        self.wallTimeMs = (raw["wallTimeMs"] as? NSNumber)?.doubleValue ?? 0
+        let tms = raw["tmsReference"] as? [String: Any] ?? [:]
+        self.tmsHShielding = (tms["hShieldingPpm"] as? NSNumber)?.doubleValue ?? 31.8
+        self.tmsCShielding = (tms["cShieldingPpm"] as? NSNumber)?.doubleValue ?? 190.0
+        self.spectrometerMHz = (raw["spectrometerMHz"] as? NSNumber)?.doubleValue ?? 400.0
+        self.proton = NMRNucleusData(raw["proton"] as? [String: Any] ?? [:])
+        self.carbon = NMRNucleusData(raw["carbon"] as? [String: Any] ?? [:])
+        let s2d = raw["structure2D"] as? [String: Any] ?? [:]
+        let rawAtoms = s2d["atoms"] as? [[String: Any]] ?? []
+        let rawBonds = s2d["bonds"] as? [[String: Any]] ?? []
+        self.structureAtoms = rawAtoms.map { NMRStructureAtom($0) }
+        self.structureBonds = rawBonds.map { NMRStructureBond($0) }
+    }
+}

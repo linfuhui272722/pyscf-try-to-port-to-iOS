@@ -524,6 +524,57 @@ struct PySCFEngine {
         }
     }
 
+
+    /// First-principles harmonic IR frequencies & analytical intensities.
+    func ir(
+        atoms: String,
+        method: String = "RHF",
+        basis: String = "sto-3g",
+        xc: String = "b3lyp",
+        charge: Int = 0,
+        spin: Int = 0,
+        solvent: String? = nil,
+        solventEps: Double? = nil
+    ) async throws -> IRResult {
+        try await run {
+            var params: [String: Any] = [
+                "atoms": atoms,
+                "method": method,
+                "basis": basis,
+                "xc": xc,
+                "charge": charge,
+                "spin": spin,
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return IRResult(try call("ir", params))
+        }
+    }
+
+    /// First-principles GIAO 1H and 13C NMR chemical shifts referenced to TMS.
+    func nmr(
+        atoms: String,
+        method: String = "RHF",
+        basis: String = "sto-3g",
+        xc: String = "b3lyp",
+        charge: Int = 0,
+        spin: Int = 0,
+        solvent: String? = nil,
+        solventEps: Double? = nil
+    ) async throws -> NMRResult {
+        try await run {
+            var params: [String: Any] = [
+                "atoms": atoms,
+                "method": method,
+                "basis": basis,
+                "xc": xc,
+                "charge": charge,
+                "spin": spin,
+            ]
+            Self.attachSolvent(&params, solvent: solvent, solventEps: solventEps)
+            return NMRResult(try call("nmr", params))
+        }
+    }
+
     /// Cleans up a sketched 3D molecule: adds missing hydrogens from valence +
     /// formal charge and relaxes bond lengths/angles into a 3D geometry.
     func cleanupMolecule(

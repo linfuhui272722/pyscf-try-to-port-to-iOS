@@ -451,6 +451,16 @@ final class AppModel: ObservableObject {
     @Published var resonanceWeightScheme: String = "p2wso"
     private var resonanceRequestToken = 0
 
+    /// Harmonic IR vibrational spectroscopy result for the last run.
+    @Published var irResult: IRResult?
+    @Published var isLoadingIR = false
+    private var irRequestToken = 0
+
+    /// GIAO 1H / 13C NMR spectroscopy result for the last closed-shell run.
+    @Published var nmrResult: NMRResult?
+    @Published var isLoadingNMR = false
+    private var nmrRequestToken = 0
+
     @Published var isBusy = false
     @Published var busyLabel = ""
     @Published var errorMessage: String?
@@ -826,6 +836,10 @@ final class AppModel: ObservableObject {
         perturbation = nil
         resonanceRequestToken += 1
         resonance = nil
+        irRequestToken += 1
+        irResult = nil
+        nmrRequestToken += 1
+        nmrResult = nil
         orbitalRequestToken += 1
         viewedOrbital = nil
         orbitalSurface = nil
@@ -958,6 +972,10 @@ final class AppModel: ObservableObject {
             perturbation = nil
             resonanceRequestToken += 1
             resonance = nil
+            irRequestToken += 1
+            irResult = nil
+            nmrRequestToken += 1
+            nmrResult = nil
             // A new run invalidates the orbital the viewer was drawing: the
             // cube belongs to the old wavefunction.
             orbitalRequestToken += 1
@@ -1100,6 +1118,92 @@ final class AppModel: ObservableObject {
         } catch {
             guard token == resonanceRequestToken else { return }
             resonance = nil
+            report(error)
+        }
+    }
+
+
+    /// Fetches first-principles harmonic IR spectrum & bond assignments.
+    func loadIR() async {
+        guard let current = result else { return }
+        guard !current.periodic else {
+            let message = L("results.ir.periodicUnsupported")
+            errorMessage = message
+            log("error: \(message)")
+            return
+        }
+        irRequestToken += 1
+        let token = irRequestToken
+        errorMessage = nil
+        isLoadingIR = true
+        defer {
+            if token == irRequestToken {
+                isLoadingIR = false
+            }
+        }
+        do {
+            let output = try await engine.ir(
+                atoms: atomSpec,
+                method: current.referenceMethod(spin: spin),
+                basis: basis,
+                xc: functional,
+                charge: charge,
+                spin: spin,
+                solvent: activeSolventKey,
+                solventEps: activeSolventEps)
+            guard token == irRequestToken else { return }
+            irResult = output
+            log("IR (\(output.method)): \(output.modes.count) modes, "
+                + "ZPE=" + String(format: "%.5f Ha", output.zpeHa)
+                + ", imaginary=\(output.imaginaryCount)")
+        } catch {
+            guard token == irRequestToken else { return }
+            irResult = nil
+            report(error)
+        }
+    }
+
+    /// Fetches first-principles GIAO 1H and 13C NMR chemical shifts & 2D annotations.
+    func loadNMR() async {
+        guard let current = result else { return }
+        guard !current.periodic else {
+            let message = L("results.nmr.periodicUnsupported")
+            errorMessage = message
+            log("error: \(message)")
+            return
+        }
+        guard spin == 0 else {
+            let message = L("results.nmr.openShellUnsupported")
+            errorMessage = message
+            log("error: \(message)")
+            return
+        }
+        nmrRequestToken += 1
+        let token = nmrRequestToken
+        errorMessage = nil
+        isLoadingNMR = true
+        defer {
+            if token == nmrRequestToken {
+                isLoadingNMR = false
+            }
+        }
+        do {
+            let output = try await engine.nmr(
+                atoms: atomSpec,
+                method: current.referenceMethod(spin: spin),
+                basis: basis,
+                xc: functional,
+                charge: charge,
+                spin: spin,
+                solvent: activeSolventKey,
+                solventEps: activeSolventEps)
+            guard token == nmrRequestToken else { return }
+            nmrResult = output
+            log("NMR (\(output.method)): \(output.proton.peaks.count) 1H signals, "
+                + "\(output.carbon.peaks.count) 13C signals")
+        } catch {
+            guard token == nmrRequestToken else { return }
+            nmrResult = nil
             report(error)
         }
     }
