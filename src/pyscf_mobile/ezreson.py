@@ -652,6 +652,79 @@ def _subsystem_adjacency(
     return adj, bonded_orig
 
 
+
+def _project_molecule_2d(
+    atoms: list[dict],
+    chosen_atoms: list[int],
+    bonded_orig: set[tuple[int, int]],
+) -> tuple[list[dict[str, Any]], list[list[int]]]:
+    """Project 3D molecular coordinates onto the best-fit 2D plane for Lewis diagrams.
+
+    Fits the plane via SVD on the resonance subsystem atoms so conjugated rings
+    (benzene, carbonate, etc.) sit flat, and linear molecules (CO2) lie
+    horizontally. For molecules up to 28 atoms, includes the full covalent
+    skeleton; for larger ones, keeps the subsystem plus directly attached atoms.
+    """
+    n_atoms = len(atoms)
+    sub_set = set(chosen_atoms)
+    if n_atoms <= 28:
+        keep_indices = list(range(n_atoms))
+    else:
+        keep_set = set(chosen_atoms)
+        for i, j in bonded_orig:
+            if i in sub_set or j in sub_set:
+                keep_set.add(i)
+                keep_set.add(j)
+        keep_indices = sorted(keep_set)
+
+    keep_set = set(keep_indices)
+    coords_all = np.array([atoms[i]["xyz"] for i in range(n_atoms)], dtype=float)
+    sub_coords = coords_all[chosen_atoms] if chosen_atoms else coords_all[keep_indices]
+    center = np.mean(sub_coords, axis=0)
+
+    centered_sub = sub_coords - center
+    if centered_sub.shape[0] >= 2:
+        _, svals, vt = np.linalg.svd(centered_sub, full_matrices=True)
+        u_axis = vt[0]
+        if svals.size > 1 and svals[1] > 1e-4:
+            v_axis = vt[1]
+        else:
+            # Linear molecule: pick an orthogonal axis nicely perpendicular to u_axis.
+            ref = np.array([0.0, 0.0, 1.0]) if abs(u_axis[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
+            v_axis = np.cross(u_axis, ref)
+            v_axis /= np.linalg.norm(v_axis) + 1e-12
+    else:
+        u_axis = np.array([1.0, 0.0, 0.0])
+        v_axis = np.array([0.0, 1.0, 0.0])
+
+    # Project kept atoms and normalize into [-1, 1] box with balanced scaling.
+    kept_coords = coords_all[keep_indices] - center
+    xs = kept_coords @ u_axis
+    ys = kept_coords @ v_axis
+    max_extent = float(max(np.max(np.abs(xs)), np.max(np.abs(ys)), 1e-6))
+    xs_norm = xs / max_extent
+    ys_norm = ys / max_extent
+
+    layout_atoms: list[dict[str, Any]] = []
+    for pos, orig_idx in enumerate(keep_indices):
+        sym = str((atoms[orig_idx].get("element") or atoms[orig_idx].get("symbol") or "?"))
+        layout_atoms.append(
+            {
+                "index": int(orig_idx),
+                "symbol": sym,
+                "label": f"{sym}{orig_idx + 1}",
+                "x": round(float(xs_norm[pos]), 4),
+                "y": round(float(ys_norm[pos]), 4),
+                "inSubsystem": orig_idx in sub_set,
+            }
+        )
+
+    skeleton_bonds = [
+        [int(i), int(j)] for (i, j) in sorted(bonded_orig) if i in keep_set and j in keep_set
+    ]
+    return layout_atoms, skeleton_bonds
+
+
 def compute(
     mf,
     atoms: list[dict],
@@ -911,8 +984,14 @@ def compute(
         for i in range(n_at)
     ]
 
+    layout_atoms, skeleton_bonds = _project_molecule_2d(atoms, chosen_atoms, bonded_orig)
+    is_pi_subsystem = sub_label.startswith("π")
+
     return {
         "mode": effective_mode,
+        "isPiSubsystem": is_pi_subsystem,
+        "layoutAtoms": layout_atoms,
+        "skeletonBonds": skeleton_bonds,
         "weightScheme": scheme,
         "subsystemLabel": sub_label,
         "atomIndices": chosen_atoms,

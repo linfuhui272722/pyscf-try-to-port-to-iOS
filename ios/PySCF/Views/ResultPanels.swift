@@ -585,6 +585,7 @@ struct PerturbationPanel: View {
 /// EzReson WFRT resonance analysis panel (open-source alternative to NRT).
 struct ResonancePanel: View {
     @EnvironmentObject private var model: AppModel
+    @State private var showFullTable = false
 
     var body: some View {
         Panel(title: L("results.resonance"), systemImage: "hexagon.fill") {
@@ -606,10 +607,26 @@ struct ResonancePanel: View {
             } else if let res = model.resonance {
                 summary(res)
                 Divider()
-                structuresList(res)
-                if !res.bondOrders.isEmpty {
+                ResonanceContributionChart(result: res)
+                if !res.layoutAtoms.isEmpty {
                     Divider()
-                    bondOrdersList(res)
+                    ResonanceHybridSection(result: res)
+                    Divider()
+                    ResonanceStructureCarousel(result: res)
+                }
+                Divider()
+                DisclosureGroup(isExpanded: $showFullTable) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        structuresTable(res)
+                        if !res.bondOrders.isEmpty {
+                            Divider()
+                            bondOrdersList(res)
+                        }
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text(L("results.resonance.details"))
+                        .font(.subheadline.bold())
                 }
             } else {
                 Text(L("results.resonance.prompt"))
@@ -695,7 +712,7 @@ struct ResonancePanel: View {
     }
 
     @ViewBuilder
-    private func structuresList(_ res: ResonanceResult) -> some View {
+    private func structuresTable(_ res: ResonanceResult) -> some View {
         Text(L("results.resonance.topStructures"))
             .font(.subheadline.bold())
         if res.structures.isEmpty {
@@ -707,7 +724,7 @@ struct ResonancePanel: View {
                               value: String(format: "%.2f%%", item.weightPercent),
                               emphasised: item.weightPercent >= 10)
                     ProgressView(value: max(0, min(1, item.weight)))
-                        .tint(item.weightPercent >= 10 ? .accentColor : .secondary)
+                        .tint(ResonancePalette.color(forRank: item.rank))
                     Text(LF("results.resonance.structureDetail",
                             item.projection, item.coefficient, item.relativeEnergyKcal))
                         .font(.caption.monospacedDigit())

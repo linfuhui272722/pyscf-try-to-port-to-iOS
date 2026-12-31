@@ -1655,24 +1655,73 @@ struct PerturbationResult {
     }
 }
 
+/// Projected 2D coordinates of an atom for resonance Lewis diagrams.
+struct ResonanceLayoutAtom: Identifiable {
+    var id: Int { index }
+    var index: Int
+    var symbol: String
+    var label: String
+    var x: Double
+    var y: Double
+    var inSubsystem: Bool
+
+    init(_ json: JSONObject) {
+        index = json.integer("index") ?? 0
+        symbol = json.value("symbol") as String? ?? ""
+        label = json.value("label") as String? ?? symbol
+        x = json.number("x") ?? 0
+        y = json.number("y") ?? 0
+        inSubsystem = json.value("inSubsystem") as Bool? ?? false
+    }
+}
+
+/// An undirected pair of original atom indices (bond in a skeleton or resonance structure).
+struct ResonanceBondPair: Hashable, Identifiable {
+    var i: Int
+    var j: Int
+    var id: String { "\(min(i, j))-\(max(i, j))" }
+
+    init(i: Int, j: Int) {
+        self.i = min(i, j)
+        self.j = max(i, j)
+    }
+
+    static func parseList(_ raw: Any?) -> [ResonanceBondPair] {
+        guard let arr = raw as? [[Any]] else { return [] }
+        return arr.compactMap { pair in
+            guard pair.count >= 2,
+                  let a = (pair[0] as? NSNumber)?.intValue ?? (pair[0] as? Int),
+                  let b = (pair[1] as? NSNumber)?.intValue ?? (pair[1] as? Int)
+            else { return nil }
+            return ResonanceBondPair(i: a, j: b)
+        }
+    }
+}
+
 /// One Lewis resonance structure returned by EzReson WFRT.
 struct ResonanceStructure: Identifiable {
     var id: Int { rank }
     var rank: Int
     var label: String
+    var lonePairs: [Int]
+    var bonds: [ResonanceBondPair]
     var projection: Double
     var coefficient: Double
     var weight: Double
     var weightPercent: Double
+    var weights: [String: Double]
     var relativeEnergyKcal: Double
 
     init(_ json: JSONObject) {
         rank = json.integer("rank") ?? 0
         label = json.value("label") as String? ?? ""
+        lonePairs = json.integers("lonePairs")
+        bonds = ResonanceBondPair.parseList(json.raw["bonds"])
         projection = json.number("projection") ?? 0
         coefficient = json.number("coefficient") ?? 0
         weight = json.number("weight") ?? 0
         weightPercent = json.number("weightPercent") ?? 0
+        weights = json.doubleMap("weights")
         relativeEnergyKcal = json.number("relativeEnergyKcal") ?? 0
     }
 }
@@ -1700,11 +1749,14 @@ struct ResonanceBondOrder: Identifiable {
 /// Wave Function-based Resonance Theory (EzReson) analysis result.
 struct ResonanceResult {
     var mode: String
+    var isPiSubsystem: Bool
     var weightScheme: String
     var method: String
     var energy: Double
     var subsystemLabel: String
     var atomLabels: [String]
+    var layoutAtoms: [ResonanceLayoutAtom]
+    var skeletonBonds: [ResonanceBondPair]
     var electronCount: Int
     var pairCount: Int
     var totalEnumerated: Int
@@ -1725,11 +1777,14 @@ struct ResonanceResult {
     init(_ json: JSONObject) {
         self.json = json
         mode = json.value("mode") as String? ?? "full"
+        isPiSubsystem = json.value("isPiSubsystem") as Bool? ?? true
         weightScheme = json.value("weightScheme") as String? ?? "p2wso"
         method = json.value("method") as String? ?? ""
         energy = json.number("energy") ?? 0
         subsystemLabel = json.value("subsystemLabel") as String? ?? ""
         atomLabels = json.strings("atomLabels")
+        layoutAtoms = json.objects("layoutAtoms").map(ResonanceLayoutAtom.init)
+        skeletonBonds = ResonanceBondPair.parseList(json.raw["skeletonBonds"])
         electronCount = json.integer("electronCount") ?? 0
         pairCount = json.integer("pairCount") ?? 0
         totalEnumerated = json.integer("totalEnumerated") ?? 0
