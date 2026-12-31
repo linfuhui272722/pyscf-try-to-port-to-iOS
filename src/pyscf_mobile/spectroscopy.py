@@ -680,12 +680,15 @@ def run_ir(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = None
         })
 
     # Determine which peaks to annotate on the IR spectrum chart:
-    # Honor user request: label bond + frequency on chart, OMIT single bonds.
+    # Omit hydrocarbon C–H and C–C single-bond stretches to keep the chart uncluttered,
+    # while labeling all multiple bonds (C=O, C=C, C≡N, ...) and all other single-bond
+    # stretches (O–H, N–H, C–O, C–N, C–F, C–Cl, B–F, S–H, ...).
     real_in_window = [m for m in modes if 400.0 <= m["frequencyCm1"] <= 4000.0]
     max_int = max((m["intensityKmMol"] for m in real_in_window), default=0.0)
     int_thresh = max(4.0, 0.04 * max_int)
     for m in real_in_window:
-        if (not m["isSingleBond"]) and m["motion"] == "stretch" and m["intensityKmMol"] >= int_thresh:
+        is_ch_cc_single = m["isSingleBond"] and m["bond"] in ("C–H", "C–C", "C-H", "C-C")
+        if (not is_ch_cc_single) and m["motion"] == "stretch" and m["intensityKmMol"] >= int_thresh:
             m["annotateOnChart"] = True
 
     # Build realistic reversed-axis IR Transmittance (%T) spectrum (4000 -> 400 cm^-1)

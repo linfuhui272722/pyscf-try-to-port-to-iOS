@@ -381,7 +381,7 @@
 "results.ir.recompute" = "重新计算";
 "results.ir.modes" = "振动模式";
 "results.ir.imaginary" = "%d 个虚频";
-"results.ir.singleBondNote" = "谱图自动标注特征重键与频率（单键不在图上标注，完整模式见下表）。点击谱图可放大查看。";
+"results.ir.singleBondNote" = "谱图自动标注特征伸缩峰与频率（C–H、C–C 单键不在图上标注，其余单键与重键均会标注；完整模式见下表）。点击谱图可放大查看。";
 "results.ir.tableTitle" = "振动模式与自动归属";
 "results.ir.showAll" = "显示全部";
 "results.ir.showStrong" = "仅强峰";

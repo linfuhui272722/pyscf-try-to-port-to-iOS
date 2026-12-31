@@ -381,7 +381,7 @@
 "results.ir.recompute" = "Recompute";
 "results.ir.modes" = "Modes";
 "results.ir.imaginary" = "%d imaginary";
-"results.ir.singleBondNote" = "Diagnostic multiple bonds are labeled on the spectrum (single bonds omitted for clarity; all modes listed below). Tap chart to zoom.";
+"results.ir.singleBondNote" = "Diagnostic stretches (multiple bonds & non-C–H/C–C single bonds) are labeled on the spectrum (C–H and C–C single bonds omitted; all modes listed below). Tap chart to zoom.";
 "results.ir.tableTitle" = "Vibrational Modes & Assignments";
 "results.ir.showAll" = "Show all";
 "results.ir.showStrong" = "Strong only";
