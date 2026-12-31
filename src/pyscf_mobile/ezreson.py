@@ -274,21 +274,62 @@ def _build_lewis_orbs_variants(
 def _classify_edge_options(
     bonded: list[tuple[int, int]],
     w_mat: np.ndarray,
+    caps: list[int],
+    val_e: list[int],
     subsystem_atoms: list[int] | None = None,
 ) -> tuple[dict[tuple[int, int], list[int]], list[tuple[int, int]], list[tuple[int, int]]]:
-    """Determine candidate integer bond orders for each bond purely from Wiberg W_ij."""
+    """Determine candidate integer bond orders from Wiberg W_ij and valence-shell structure.
+
+    General principles (no molecule-specific rules):
+    1. Terminal 1-orbital atoms (e.g. X-H sigma bonds with deg == 1) remain intact
+       covalent single bonds rather than being artificially cleaved into X- H+
+       ionic forms, while bridging 3c-2e hydrogens (deg >= 2) and heavy-atom
+       hypervalent bonds (e.g. 3c-4e S-F) remain free to delocalize [1, 0].
+    2. A heavy-atom single bond (w < 1.05) linking an unsaturated center (adjacent
+       to any bond with w >= 1.15) to an atom with non-bonding lone-pair valence
+       electrons (val_e > deg) is allowed [1, 2] so general n -> pi* conjugation
+       (phenols, anilines, amides, esters, acids, enols, etc.) is always captured.
+    """
+    n_at = len(caps)
     sub_set = set(subsystem_atoms) if subsystem_atoms else None
+    deg = [0] * n_at
+    max_w_incident = [0.0] * n_at
+    for i, j in bonded:
+        deg[i] += 1
+        deg[j] += 1
+        wij = float(w_mat[i, j])
+        if wij > max_w_incident[i]:
+            max_w_incident[i] = wij
+        if wij > max_w_incident[j]:
+            max_w_incident[j] = wij
+
+    def _is_terminal_s_atom(idx: int) -> bool:
+        return caps[idx] <= 1 and deg[idx] == 1
+
+    def _has_lp_donor(idx: int) -> bool:
+        return caps[idx] >= 4 and val_e[idx] > deg[idx]
+
     edge_opts: dict[tuple[int, int], list[int]] = {}
     active_edges: list[tuple[int, int]] = []
     fixed_edges: list[tuple[int, int]] = []
 
     for e in bonded:
-        w = float(w_mat[e[0], e[1]])
-        if sub_set is not None and not (e[0] in sub_set and e[1] in sub_set):
+        i, j = e
+        w = float(w_mat[i, j])
+        if sub_set is not None and not (i in sub_set and j in sub_set):
             opts = [max(1, int(round(w)))]
+        elif _is_terminal_s_atom(i) or _is_terminal_s_atom(j):
+            opts = [1]
         else:
-            if w < 1.05:
-                opts = [1, 0] if w < 0.85 else [1]
+            if w < 0.85:
+                opts = [1, 0]
+            elif w < 1.05:
+                # General n -> pi* lone-pair conjugation across a polar single bond
+                n_to_pi = (
+                    (max_w_incident[i] >= 1.15 and _has_lp_donor(j))
+                    or (max_w_incident[j] >= 1.15 and _has_lp_donor(i))
+                )
+                opts = [1, 2] if n_to_pi else [1]
             elif w < 1.80:
                 opts = [1, 2]
             elif w < 2.25:
@@ -324,7 +365,7 @@ def _run_nrt_spin_channel(
     n_at = len(ao_ix)
     n_orbs = int(round(float(np.trace(p_mat))))
 
-    edge_opts, active_edges, fixed_edges = _classify_edge_options(bonded, w_mat, subsystem_atoms)
+    edge_opts, active_edges, fixed_edges = _classify_edge_options(bonded, w_mat, caps, val_e, subsystem_atoms)
     if not active_edges:
         return {
             "structures": [],
