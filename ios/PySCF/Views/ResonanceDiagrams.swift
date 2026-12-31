@@ -47,6 +47,7 @@ private struct SkeletalVisibility {
     let visibleAtoms: [ResonanceLayoutAtom]
     let visibleAtomIds: Set<Int>
     let hiddenLabelIds: Set<Int>
+    let cumuleneDotIds: Set<Int>
     let atomByIdx: [Int: ResonanceLayoutAtom]
 
     init(atoms: [ResonanceLayoutAtom], skeletonBonds: [ResonanceBondPair]) {
@@ -95,15 +96,36 @@ private struct SkeletalVisibility {
             }
         }
 
+        // Detect linear sp-hybridized skeletal carbons (e.g. allenes C=C=C, cumulenes
+        // C=C=C=C, ketenes C=C=O, linear alkynes) where two collinear bonds meet (~180°).
+        // Per IUPAC / ChemDraw skeletal convention, draw a solid central dot (•) so
+        // adjacent collinear double bonds are visually separated as "= • =".
+        var linearDots = Set<Int>()
+        for idx in hiddenLabels {
+            guard let center = map[idx] else { continue }
+            let nbrs = (neighborsByAtom[idx] ?? []).filter { visIds.contains($0) && (map[$0]?.symbol.uppercased() ?? "") != "H" }
+            guard nbrs.count == 2, let n1 = map[nbrs[0]], let n2 = map[nbrs[1]] else { continue }
+            let v1x = n1.x - center.x, v1y = n1.y - center.y
+            let v2x = n2.x - center.x, v2y = n2.y - center.y
+            let l1 = hypot(v1x, v1y), l2 = hypot(v2x, v2y)
+            guard l1 > 1e-4 && l2 > 1e-4 else { continue }
+            let cosTheta = (v1x * v2x + v1y * v2y) / (l1 * l2)
+            if cosTheta < -0.94 {
+                linearDots.insert(idx)
+            }
+        }
+
         // Safety fallback if everything got filtered
         if vis.isEmpty {
             self.visibleAtoms = atoms
             self.visibleAtomIds = Set(atoms.map { $0.index })
             self.hiddenLabelIds = []
+            self.cumuleneDotIds = []
         } else {
             self.visibleAtoms = vis
             self.visibleAtomIds = visIds
             self.hiddenLabelIds = hiddenLabels
+            self.cumuleneDotIds = linearDots
         }
     }
 
@@ -111,7 +133,14 @@ private struct SkeletalVisibility {
         visibleAtomIds.contains(atomIndex) && !hiddenLabelIds.contains(atomIndex)
     }
 
+    func showsCumuleneDot(for atomIndex: Int) -> Bool {
+        cumuleneDotIds.contains(atomIndex)
+    }
+
     func trimRadius(for atomIndex: Int, fontSize: CGFloat) -> CGFloat {
+        if cumuleneDotIds.contains(atomIndex) {
+            return 5.4
+        }
         guard showsLabel(for: atomIndex) else { return 0 }
         let symLen = atomByIdx[atomIndex]?.symbol.count ?? 1
         return symLen > 1 ? fontSize * 0.85 : fontSize * 0.68
@@ -291,7 +320,8 @@ private struct ResonanceHybridCanvas: View {
                 let lineColor: Color = isActiveBond
                     ? Color(red: 0.18, green: 0.49, blue: 0.96).opacity(min(1.0, 0.48 + min(bo, 2.0) * 0.26))
                     : Color.primary.opacity(0.60)
-                let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j)
+                let touchesCumulene = vis.showsCumuleneDot(for: bond.i) || vis.showsCumuleneDot(for: bond.j)
+                let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j) && !touchesCumulene
 
                 if extraOrder >= 1.25 {
                     drawTripleBond(
@@ -370,6 +400,12 @@ private struct ResonanceHybridCanvas: View {
                         at: pt,
                         inSubsystem: atom.inSubsystem,
                         fontSize: (atom.inSubsystem ? 13.5 : 10.5) * zoomScale
+                    )
+                } else if vis.showsCumuleneDot(for: idx) {
+                    let dr: CGFloat = 3.1 * zoomScale
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: pt.x - dr, y: pt.y - dr, width: dr * 2, height: dr * 2)),
+                        with: .color(Color.primary)
                     )
                 }
                 if atom.inSubsystem && abs(atom.formalCharge) >= 0.08 {
@@ -675,7 +711,8 @@ private struct ResonanceLewisCanvas: View {
                 let t1 = vis.trimRadius(for: bond.i, fontSize: f1)
                 let t2 = vis.trimRadius(for: bond.j, fontSize: f2)
                 let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
-                let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j)
+                let touchesCumulene = vis.showsCumuleneDot(for: bond.i) || vis.showsCumuleneDot(for: bond.j)
+                let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j) && !touchesCumulene
 
                 let rawCount = bondCounts[bond] ?? 0
                 let hasHalf = halfSet.contains(bond)
@@ -818,6 +855,12 @@ private struct ResonanceLewisCanvas: View {
                         at: pt,
                         inSubsystem: atom.inSubsystem,
                         fontSize: (atom.inSubsystem ? 12.5 : 9.5) * zoomScale
+                    )
+                } else if vis.showsCumuleneDot(for: idx) {
+                    let dr: CGFloat = 2.8 * zoomScale
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: pt.x - dr, y: pt.y - dr, width: dr * 2, height: dr * 2)),
+                        with: .color(Color.primary)
                     )
                 }
                 if let q = structure.formalCharges[idx], q != 0 {

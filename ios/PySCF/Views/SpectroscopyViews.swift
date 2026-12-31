@@ -394,6 +394,25 @@ struct ClaydenNMRStructureCanvas: View {
                 }
             }
 
+            // Detect collinear linear sp-carbons (e.g. allenes C=C=C, cumulenes) for ChemDraw-style "•" dots
+            var nmrNeighbors: [Int: [Int]] = [:]
+            for b in bonds {
+                nmrNeighbors[b.a, default: []].append(b.b)
+                nmrNeighbors[b.b, default: []].append(b.a)
+            }
+            var nmrCumuleneDots = Set<Int>()
+            for a in atoms where a.displayLabel.isEmpty {
+                guard let center = pts[a.index] else { continue }
+                let nbrs = nmrNeighbors[a.index] ?? []
+                guard nbrs.count == 2, let p1 = pts[nbrs[0]], let p2 = pts[nbrs[1]] else { continue }
+                let v1x = p1.x - center.x, v1y = p1.y - center.y
+                let v2x = p2.x - center.x, v2y = p2.y - center.y
+                let l1 = hypot(v1x, v1y), l2 = hypot(v2x, v2y)
+                if l1 > 1e-3 && l2 > 1e-3 && ((v1x * v2x + v1y * v2y) / (l1 * l2)) < -0.94 {
+                    nmrCumuleneDots.insert(a.index)
+                }
+            }
+
             // 2. SECOND LAYER: Crisp dark skeletal bonds passing right through the colored circles
             let bondColor = Color.primary.opacity(0.90)
             for b in bonds {
@@ -408,8 +427,8 @@ struct ClaydenNMRStructureCanvas: View {
                 let nx = -uy
                 let ny = ux
 
-                let trim1: CGFloat = (a1?.displayLabel.isEmpty == false) ? 12.5 : 0
-                let trim2: CGFloat = (a2?.displayLabel.isEmpty == false) ? 12.5 : 0
+                let trim1: CGFloat = (a1?.displayLabel.isEmpty == false) ? 12.5 : (nmrCumuleneDots.contains(b.a) ? 5.5 : 0)
+                let trim2: CGFloat = (a2?.displayLabel.isEmpty == false) ? 12.5 : (nmrCumuleneDots.contains(b.b) ? 5.5 : 0)
                 guard len > trim1 + trim2 + 2 else { continue }
                 let s = CGPoint(x: p1.x + ux * trim1, y: p1.y + uy * trim1)
                 let e = CGPoint(x: p2.x - ux * trim2, y: p2.y - uy * trim2)
@@ -458,13 +477,21 @@ struct ClaydenNMRStructureCanvas: View {
                 }
             }
 
-            // 3. THIRD LAYER: Crisp heteroatom labels (O, OH, NH2, N, Cl, etc.)
+            // 3. THIRD LAYER: Crisp heteroatom labels (O, OH, NH2, N, Cl, etc.) and cumulene "•" dots
             for a in atoms {
-                guard let p = pts[a.index], !a.displayLabel.isEmpty else { continue }
-                let txt = Text(a.displayLabel)
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundColor(.primary)
-                context.draw(txt, at: p, anchor: .center)
+                guard let p = pts[a.index] else { continue }
+                if !a.displayLabel.isEmpty {
+                    let txt = Text(a.displayLabel)
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(.primary)
+                    context.draw(txt, at: p, anchor: .center)
+                } else if nmrCumuleneDots.contains(a.index) {
+                    let dr: CGFloat = 3.1
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: p.x - dr, y: p.y - dr, width: dr * 2, height: dr * 2)),
+                        with: .color(Color.primary)
+                    )
+                }
             }
 
             // Helper: largest angular gap bisector between incident bonds (never overlaps a bond,
