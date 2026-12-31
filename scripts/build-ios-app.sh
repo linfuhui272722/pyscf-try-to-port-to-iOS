@@ -390,8 +390,8 @@ cat > "$PRODUCT/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>PySCF</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleSignature</key><string>????</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>100</string>
     <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
     <key>DTPlatformName</key><string>iphoneos</string>
     <key>DTSDKName</key><string>iphoneos$DEPLOYMENT_TARGET</string>

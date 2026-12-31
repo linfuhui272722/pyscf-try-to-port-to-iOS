@@ -1,31 +1,46 @@
-# PySCF on iOS
+# PySCF Mobile for iOS (v1.0.0)
 
-A port of PySCF to iOS: an embedded quantum-chemistry engine plus a native
-SwiftUI front end. Built entirely from a Linux host — no Mac, no Xcode, no
-Apple-proprietary toolchain.
+An offline, self-contained quantum chemistry app for iOS and iPadOS built on **PySCF 2.14.0**, **NumPy 2.1.3**, **Libxc**, **libcint**, and **LLVM OpenMP**, paired with a native **SwiftUI + SceneKit** front end. Cross-compiled entirely from Linux — no Mac, no Xcode, no Apple-proprietary toolchain required.
 
-**Status: beta.** The app builds, links and validates as a real iOS binary, and
-the Python engine passes its test suite. It has **not** been run on a device or
-simulator, because neither is available on the Linux build host. See
-[Limitations](#limitations).
+**Status: v1.0.0 Stable Release.** Verified on real iPadOS (`arm64`, iPadOS 15.5+ / iOS 15.6+) with TrollStore / sideloading, passing all 58 bundle/binary validation checks (`en` and `zh-Hans` bilingual UI, 422 localized keys).
 
-## What this adds
+## Key Features (v1.0.0)
 
-Everything below is additive. The upstream PySCF source tree is untouched.
+### Quantum Chemistry Engine (`src/pyscf_mobile/`)
+- **Electronic Structure Methods**: RHF, UHF, ROHF, RKS/UKS DFT (via Libxc — B3LYP, PBE, PBE0, M06-2X, ωB97X-D, etc.), MP2, and CCSD on standard Gaussian basis sets (STO-3G, 3-21G, 6-31G*, 6-311G**, def2-SVP, def2-TZVP, cc-pVDZ, etc.).
+- **Geometry Optimization & Potential Energy Scans**: Internal-coordinate geometry optimization and 1D bond-length scans with live progress reporting.
+- **Spectroscopy (¹H / ¹³C NMR & IR)**:
+  - GIAO magnetic shielding and TMS-referenced ¹H / ¹³C chemical shift prediction with Weisfeiler–Lehman topological symmetry grouping and Clayden-style spectrum charts.
+  - Analytical/numerical Hessian IR vibrational spectra with fast/precise grid modes, ZPE, intensity-weighted peaks, and automatic stretching/bending mode assignment (annotating multiple bonds and diagnostic heteroatom single bonds).
+- **Wavefunction & Bonding Analysis**:
+  - **NBO-style E(2) Donor–Acceptor Analysis**: Second-order perturbation stabilization energies on closed- and open-shell ($\alpha/\beta$) wavefunctions with automatic $\sigma/\pi/\sigma^*/\pi^*/n/\text{RY}^*$ orbital labeling.
+  - **Universal Variational NRT Resonance Analysis**: Wavefunction-driven curved-arrow BFS generator on orthonormal JANPA NAOs using unified Fock $E^{(2)}$ selection, concerted cyclic Kekulé shifts, Berge augmenting-path $\pi$-matching, and an exact Fenchel-dual damped Newton simplex solver. Handles closed-shell, open-shell ($\alpha \otimes \beta$), hypervalent 3c-4e ($\text{XeF}_2$, $\text{SF}_6$), 3c-2e/3c-3e ($\text{B}_2\text{H}_6$, $\text{H}_3$), $n \to \text{empty-}p$ ($\text{BF}_3$), aromatic/push-pull systems, and single-Lewis saturated molecules seamlessly.
+  - Mulliken / Löwdin / JANPA NAO population analysis, dipole moments, frontier orbital energies, and 3D volumetric grids (MOs, electron density, MEP).
+- **Export & History**: Full persistent calculation history (including E(2), resonance, NMR, IR, and engine logs) and one-click **Gaussian 16 + NBO 3.1 compatible `.txt`** full report export.
 
-| Path | What it is |
+### Native SwiftUI + SceneKit Interface (`ios/PySCF/`)
+- **WebMO-style 3D Molecule Builder**: Periodic-table element picker, tap-to-place atoms, drag-to-bond (single/double/triple), formal charge assignment, direct bond-length / bond-angle / dihedral editing and bond rotation, plus one-tap VSEPR geometry cleanup & hydrogen saturation.
+- **3D Visualization**: Interactive SceneKit viewer with Blinn-Phong lighting, translucent rainbow-LUT MEP-mapped electron density surfaces, and phase-colored molecular orbital isosurfaces.
+- **2D Chemical Diagrams**: Skeletal formula rendering for organic molecules, formal charge badges, lone-pair / radical dots, collinear cumulene central carbon dots (`= • =`), resonance contribution bars, and hybrid bond-order overlays.
+- **Bilingual Localization**: Complete English (`en`) and Simplified Chinese (`zh-Hans`) interface.
+
+## Repository Layout
+
+Everything below is additive; the upstream PySCF source tree remains intact.
+
+| Path | Description |
 |---|---|
-| `ios/PySCF/` | SwiftUI app: molecule builder, results, orbital and density views |
-| `ios/PySCF/Engine/` | `PythonBridge` — boots embedded CPython, speaks JSON-RPC |
-| `ios/native/` | C acceleration extension for the SCF hot paths |
-| `src/pyscf_mobile/` | Mobile engine layer, plus vendored pure-Python shims |
-| `scripts/` | Cross-compilation pipeline and validators |
-| `tests/` | Engine and shim test suites |
+| `ios/PySCF/` | SwiftUI app: 3D builder, results, spectroscopy, resonance diagrams, 3D orbital/density views, history, export |
+| `ios/PySCF/Engine/` | `PythonBridge` — boots embedded CPython 3.13 and communicates over JSON-RPC |
+| `ios/native/` | C acceleration extension for SCF hot paths |
+| `src/pyscf_mobile/` | Mobile engine layer: SCF/DFT/MP2/CCSD, `geomopt.py`, `spectroscopy.py`, `ezreson.py` (NRT/JANPA), `gaussian_export.py` |
+| `scripts/` | Linux-to-iOS cross-compilation pipeline, localization checks, and 58-check bundle validator |
+| `tests/` | Engine, spectroscopy, resonance, and bridge contract test suites |
 
 ## Architecture
 
 ```
-SwiftUI views
+SwiftUI + SceneKit views
      |  AppModel
      v
 PySCFEngine (Swift)
@@ -34,33 +49,32 @@ PySCFEngine (Swift)
 PythonBridge (Swift) --boots--> embedded CPython 3.13
                                     |
                                     v
-                              PySCF + NumPy + accel ext
+                     PySCF 2.14.0 + NumPy 2.1.3 + libomp + libcint + libxc
 ```
 
-The app never links Python statically into Swift. `PythonBridge` starts an
-interpreter inside the app bundle and talks to it over a line-delimited
-JSON-RPC channel, so the Swift side and the chemistry side stay decoupled.
+`PythonBridge` runs an embedded CPython interpreter inside the app bundle and communicates over line-delimited JSON-RPC, keeping the Swift UI cleanly decoupled from the quantum chemistry engine.
 
-Ten bridge methods are implemented and covered by contract fixtures:
-`capabilities`, `status`, `presets`, `elements`, `geometry`, `scf`, `dft`,
-`mp2`, `ccsd`, `bond_scan`.
+## Installing the Release IPA
 
-## Building
+Download `PySCF-v1.0.0-ios-arm64.ipa` from [GitHub Releases](https://github.com/linfuhui272722/pyscf-try-to-port-to-iOS/releases):
+- **TrollStore** (iOS/iPadOS 15.5–17.0): Install the `.ipa` directly.
+- **Sideloading** (AltStore / SideStore / Sideloadly): Re-sign with your Apple ID and install on any `arm64` iOS/iPadOS 15.6+ device.
 
-Requirements: a Linux host (x86_64 or aarch64), `curl`, `tar`, `cmake`, a C/C++
-toolchain, and about 8 GB of free disk.
+## Building from Source (Linux)
+
+Requirements: a Linux host (`x86_64` or `aarch64`), `curl`, `tar`, `cmake`, a C/C++ toolchain, and ~8 GB of free disk.
 
 ```bash
 scripts/setup-ios-toolchain.sh   # iPhoneOS 15.6 SDK + Darwin cross-toolchain
 scripts/fetch-swift-ios.sh       # Swift 5.6 for Linux (provides ld64.lld)
-scripts/build-numpy-ios.sh       # NumPy for arm64 iOS
+scripts/build-numpy-ios.sh       # NumPy 2.1.3 for arm64 iOS
 scripts/build-libomp-ios.sh      # OpenMP runtime (libomp) for arm64 iOS
 scripts/build-pyscf-ios.sh       # PySCF + libcint + libxc + native ext
-scripts/build-ios-app.sh         # assemble PySCF.app
+scripts/build-ios-app.sh         # assemble and ad-hoc sign PySCF.app
+scripts/validate-ios-app.sh      # verify 58/58 bundle, ABI & localization checks
 ```
 
-Each step is incremental and skips work already done. Downloads are pinned to
-specific releases and checksum-verified:
+Each step is incremental and skips completed work. Pinned toolchain artefacts:
 
 | Artefact | Source | Version |
 |---|---|---|
@@ -69,64 +83,15 @@ specific releases and checksum-verified:
 | Swift 5.6 | `download.swift.org` | `swift-5.6-RELEASE` |
 | libomp | `llvm/llvm-project` | `llvmorg-11.1.0` |
 
-The result is `build/products/ios-arm64/PySCF.app` — arm64, iOS 15.6 minimum,
-ad-hoc signed.
+## Limitations & Scope
 
-## Verifying
+- **Main-group & small-to-medium molecules**: Best suited for gas-phase ground-state organic and main-group inorganic systems on modest basis sets; large molecules, transition-metal $d$-orbital NRT, implicit solvation (PCM/SMD), TD-DFT excited states, and TS/IRC searches are outside v1.0.0 scope.
+- **Signing**: Release `.ipa` binaries are ad-hoc signed for TrollStore / developer re-signing (not App Store signed).
+- **Architecture**: `arm64` iOS/iPadOS devices only (no simulator slice).
 
-```bash
-python3 tests/run_tests.py        # engine + shim suites  -> 51/51
-scripts/check-bridge-contract.sh  # Swift <-> Python wire format -> 62/62
-scripts/validate-ios-app.sh       # bundle structure + dependency closure -> 30/30
-```
+## Reporting Issues
 
-`validate-ios-app.sh` checks the Mach-O platform and minimum OS version, that
-every `LC_LOAD_DYLIB` resolves inside the bundle, and that no build-host paths
-leaked into the payload.
-
-## How the cross-compilation works
-
-Apple's toolchain cannot run on Linux, so this uses open-source replacements:
-
-* **Compiler** — Clang 11 from the L1ghtmann Darwin cross-toolchain.
-* **Linker** — `ld64.lld` from the Swift 5.6 toolchain. LLD 13 is required: it
-  is the last version that accepts `-platform_version ios`. LLD 17 refuses to
-  link for iOS at all.
-* **SDK** — theos' mirror of the iPhoneOS 15.6 SDK, providing headers, `.tbd`
-  stubs and Swift interfaces.
-* **OpenMP runtime** — `libomp` built from LLVM 11.1.0, the release the
-  cross-toolchain's clang came from. The iOS SDK ships no OpenMP runtime, so
-  `find_package(OpenMP)` cannot succeed on its own and PySCF would build serial
-  code; `scripts/build-libomp-ios.sh` builds the runtime and
-  `scripts/ios-cmake-arch.inc` answers CMake's probe directly, since that probe
-  compiles *and runs* a program, which cross-compilation forbids.
-
-`install_name_tool` in that toolchain is a no-op — it exits zero without
-modifying anything. Load commands must therefore be correct at link time; a
-binary cannot be fixed up afterwards. This is why the build passes explicit
-`-install_name` and rpath flags rather than post-processing.
-
-`AGENTS.md` records the non-obvious constraints that cost real debugging time.
-
-## Limitations
-
-* **Never executed on iOS.** The build host is Linux; there is no simulator or
-  device. Correctness here means "builds, links, and passes static and
-  host-side checks" — not "runs correctly on a phone".
-* **Not App Store installable.** Ad-hoc signed only. Needs a real signing
-  identity, a provisioning profile, and a device test before that is possible.
-* **The release `.ipa` is unsigned** and is published for inspection. It cannot
-  be installed on a stock device without re-signing.
-* **Reduced feature set.** The mobile engine targets single-molecule SCF/DFT/
-  MP2/CCSD on modest basis sets. PySCF's periodic, relativistic and
-  post-HF machinery is not wired up.
-* **arm64 device only.** No simulator slice is built.
-
-## Reporting issues
-
-This fork is for the iOS port. Upstream PySCF bugs belong at
-[pyscf/pyscf](https://github.com/pyscf/pyscf/issues). Issues with the iOS layer
-are welcome here.
+This repository maintains the iOS port. Upstream PySCF bugs belong at [pyscf/pyscf](https://github.com/pyscf/pyscf/issues); issues with the iOS app or mobile engine are welcome here.
 
 ---
 
@@ -201,4 +166,3 @@ Ulf Ekström, Lucas Visscher, Radovan Bast, Andreas J. Thorvaldsen, and Kenneth 
 # Bug reports and feature requests
 
 Please submit tickets on the [issues](https://github.com/pyscf/pyscf/issues) page.
-
