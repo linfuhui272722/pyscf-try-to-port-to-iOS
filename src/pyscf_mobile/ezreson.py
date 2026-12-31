@@ -854,9 +854,9 @@ def _detect_subsystems(
                 meta = {"kind": "local_pi", "axes": axes_pair, "chosen_atoms": chosen_atoms}
                 return chosen_atoms, channels, np.hstack(ch_mats), label, True, meta
 
-    # Step 2: Delocalized valence LMOs (IPR > 2.05).
+    # Step 2: Genuinely delocalized multi-center valence LMOs (e.g. B2H6 3c-2e, IPR > 2.25).
     ipr = np.array([1.0 / max(float(np.sum(pops[k] ** 2)), 1e-9) for k in range(n_lmo)])
-    deloc = [k for k in range(n_lmo) if ipr[k] > 2.05]
+    deloc = [k for k in range(n_lmo) if ipr[k] > 2.25]
     if deloc:
         agg = np.sum(pops[deloc, :], axis=0)
         chosen_atoms = sorted(a for a in range(n_atoms) if agg[a] > 0.15)
@@ -871,34 +871,11 @@ def _detect_subsystems(
                 {"kind": "valence", "chosen_atoms": chosen_atoms},
             )
 
-    # Step 3: Small molecule fallback (e.g. H2, HF, H2O, NH3).
-    if n_atoms <= 6:
-        max_pairs = min(n_lmo, max(1, n_atoms - 1) if n_atoms >= 3 else n_atoms)
-        bonding_lmos = sorted(np.argsort(-ipr)[:max_pairs].tolist())
-        agg = np.sum(pops[bonding_lmos, :], axis=0)
-        chosen_atoms = sorted(a for a in range(n_atoms) if agg[a] > 0.10)
-        if len(chosen_atoms) >= 2 and len(bonding_lmos) <= len(chosen_atoms):
-            c_sel = c_lmo[:, bonding_lmos]
-            return (
-                chosen_atoms,
-                [(chosen_atoms, c_sel)],
-                c_sel,
-                f"Valence bonding subsystem ({len(chosen_atoms)}c-{2 * len(bonding_lmos)}e)",
-                False,
-                {"kind": "valence", "chosen_atoms": chosen_atoms},
-            )
-
-    top_lmos = sorted(np.argsort(-ipr)[: min(4, n_lmo)].tolist())
-    agg = np.sum(pops[top_lmos, :], axis=0)
-    chosen_atoms = sorted(np.argsort(-agg)[: min(5, n_atoms)].tolist())
-    c_sel = c_lmo[:, top_lmos]
-    return (
-        chosen_atoms,
-        [(chosen_atoms, c_sel)],
-        c_sel,
-        f"Top delocalized valence subsystem ({len(chosen_atoms)}c-{2 * len(top_lmos)}e)",
-        False,
-        {"kind": "valence", "chosen_atoms": chosen_atoms},
+    # No pi conjugation, no hypervalent 3c-4e bonding, and no multi-center delocalization:
+    # saturated molecule well-described by a single classical Lewis structure.
+    raise ValueError(
+        "当前分子为饱和体系，未检测到离域 π 键、超价多中心键或显著共振子体系；"
+        "单一经典 Lewis 结构即可完整描述（若需分析超共轭效应，请查看上方 E(2) 二阶微扰能）。"
     )
 
 
@@ -1695,6 +1672,13 @@ def compute(
                 channel_spins.append("beta")
 
     combined_items, stats = _combine_channels(channel_results, channel_spins, scheme)
+    if combined_items:
+        max_proj = max(float(it.get("projection", 0.0)) for it in combined_items)
+        if max_proj < 0.05 and not is_pi_subsystem:
+            raise ValueError(
+                "当前分子为饱和或弱离域体系（波函数共振投影过低），单一经典 Lewis 结构即可描述，"
+                "无需多结构共振展开（可查看上方 E(2) 分析超共轭）。"
+            )
 
     # Valence electron counts per atom for exact formal-charge computation.
     val_e_atom = [
