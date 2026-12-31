@@ -343,6 +343,11 @@ def _classify_edge_options(
     def _has_lp_donor(idx: int) -> bool:
         return caps[idx] >= 4 and val_e[idx] > deg[idx]
 
+    def _is_empty_p_acceptor(idx: int) -> bool:
+        # Electron-deficient main-group center with an empty valence p orbital
+        # (e.g. trigonal B/Al/Ga in BF3, BCl3, B(OH)3, B(NR2)3, or linear Be in BeF2)
+        return caps[idx] >= 4 and deg[idx] < caps[idx] and val_e[idx] < caps[idx]
+
     edge_opts: dict[tuple[int, int], list[int]] = {}
     active_edges: list[tuple[int, int]] = []
     fixed_edges: list[tuple[int, int]] = []
@@ -355,12 +360,17 @@ def _classify_edge_options(
         elif _is_terminal_s_atom(i) or _is_terminal_s_atom(j):
             opts = [1]
         else:
+            n_to_p = (
+                (_is_empty_p_acceptor(i) and _has_lp_donor(j))
+                or (_is_empty_p_acceptor(j) and _has_lp_donor(i))
+            )
             if w < 0.85:
-                opts = [1, 0]
+                opts = [1, 2, 0] if n_to_p else [1, 0]
             elif w < 1.05:
-                # General n -> pi* lone-pair conjugation across a polar single bond
+                # General n -> pi* or n -> empty-p lone-pair pi donation
                 n_to_pi = (
-                    (max_w_incident[i] >= 1.15 and _has_lp_donor(j))
+                    n_to_p
+                    or (max_w_incident[i] >= 1.15 and _has_lp_donor(j))
                     or (max_w_incident[j] >= 1.15 and _has_lp_donor(i))
                 )
                 opts = [1, 2] if n_to_pi else [1]
@@ -504,7 +514,10 @@ def _run_nrt_spin_channel(
                     # positively charged incomplete-octet (sextet) species.
                     if q > 0 and (deg_map[a] + lp < caps[a]) and q_nao[a] < -0.15:
                         continue
-                    if q < 0 and q_nao[a] > 0.35:
+                    # Block unphysical lone-pair anions on electropositive centers,
+                    # while allowing coordinate-bond octet completion with lp == 0
+                    # (e.g. F+=B-F2 in BF3, O+=B-(OH)2, H3N+-B-H3).
+                    if q < 0 and lp > 0 and q_nao[a] > 0.35:
                         continue
                     max_q = 3 if sum(1 for e in active_edges if a in e) >= 5 else 2
                     if abs(q) > max_q:
