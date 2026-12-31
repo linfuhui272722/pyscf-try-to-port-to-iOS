@@ -2056,24 +2056,50 @@ struct NMRNucleusData {
     }
 }
 
+struct NMRProtonTag: Identifiable, Hashable {
+    var id: Int { groupId }
+    let groupId: Int
+    let label: String
+    let deltaPpm: Double
+    let integration: Int
+    let multiplicity: String
+
+    init(_ raw: [String: Any]) {
+        self.groupId = (raw["groupId"] as? NSNumber)?.intValue ?? 0
+        self.label = raw["label"] as? String ?? ""
+        self.deltaPpm = (raw["deltaPpm"] as? NSNumber)?.doubleValue ?? 0
+        self.integration = (raw["integration"] as? NSNumber)?.intValue ?? 1
+        self.multiplicity = raw["multiplicity"] as? String ?? "s"
+    }
+}
+
 struct NMRStructureAtom: Identifiable {
     var id: Int { index }
     let index: Int
     let symbol: String
+    let displayLabel: String
+    let implicitHCount: Int
+    let heavyDegree: Int
     let x: Double
     let y: Double
     let deltaPpm: Double?
     let shieldingPpm: Double
     let groupId: Int?
+    let protonLabels: [NMRProtonTag]
 
     init(_ raw: [String: Any]) {
         self.index = (raw["index"] as? NSNumber)?.intValue ?? 0
         self.symbol = raw["symbol"] as? String ?? ""
+        self.displayLabel = raw["displayLabel"] as? String ?? self.symbol
+        self.implicitHCount = (raw["implicitHCount"] as? NSNumber)?.intValue ?? 0
+        self.heavyDegree = (raw["heavyDegree"] as? NSNumber)?.intValue ?? 0
         self.x = (raw["x"] as? NSNumber)?.doubleValue ?? 0
         self.y = (raw["y"] as? NSNumber)?.doubleValue ?? 0
         self.deltaPpm = (raw["deltaPpm"] as? NSNumber)?.doubleValue
         self.shieldingPpm = (raw["shieldingPpm"] as? NSNumber)?.doubleValue ?? 0
         self.groupId = (raw["groupId"] as? NSNumber)?.intValue
+        let rawProtons = raw["protonLabels"] as? [[String: Any]] ?? []
+        self.protonLabels = rawProtons.map { NMRProtonTag($0) }
     }
 }
 
@@ -2100,6 +2126,7 @@ struct NMRResult {
     let spectrometerMHz: Double
     let proton: NMRNucleusData
     let carbon: NMRNucleusData
+    let isSkeletal2D: Bool
     let structureAtoms: [NMRStructureAtom]
     let structureBonds: [NMRStructureBond]
 
@@ -2116,6 +2143,7 @@ struct NMRResult {
         let s2d = raw["structure2D"] as? [String: Any] ?? [:]
         let rawAtoms = s2d["atoms"] as? [[String: Any]] ?? []
         let rawBonds = s2d["bonds"] as? [[String: Any]] ?? []
+        self.isSkeletal2D = (s2d["isSkeletal"] as? NSNumber)?.boolValue ?? false
         self.structureAtoms = rawAtoms.map { NMRStructureAtom($0) }
         self.structureBonds = rawBonds.map { NMRStructureBond($0) }
     }

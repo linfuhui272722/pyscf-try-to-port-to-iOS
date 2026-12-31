@@ -638,7 +638,7 @@ struct NMRPanel: View {
     }
 }
 
-// MARK: - 2D Structural Formula Canvas with On-Structure 1H / 13C ppm Badges
+// MARK: - Clayden-Style 2D Skeletal Formula with Borderless Shift Annotations & Pointers
 
 struct NMRStructure2DCanvas: View {
     let atoms: [NMRStructureAtom]
@@ -649,36 +649,66 @@ struct NMRStructure2DCanvas: View {
     var body: some View {
         Canvas { context, size in
             guard !atoms.isEmpty else { return }
-            let pad: CGFloat = 44
+
+            // Generous margin for Clayden-style outward pointer arrows & shift text
+            let padX: CGFloat = 76
+            let padY: CGFloat = 48
             let xs = atoms.map(\.x)
             let ys = atoms.map(\.y)
             let minX = xs.min() ?? -1
             let maxX = xs.max() ?? 1
             let minY = ys.min() ?? -1
             let maxY = ys.max() ?? 1
-            let spanX = max(maxX - minX, 0.25)
-            let spanY = max(maxY - minY, 0.25)
-            let scale = min((size.width - 2 * pad) / spanX, (size.height - 2 * pad) / spanY)
+            let spanX = max(maxX - minX, 0.28)
+            let spanY = max(maxY - minY, 0.28)
+            let scale = min(
+                max(20, size.width - 2 * padX) / spanX,
+                max(20, size.height - 2 * padY) / spanY
+            )
             let midX = (minX + maxX) * 0.5
             let midY = (minY + maxY) * 0.5
 
             var pts: [Int: CGPoint] = [:]
+            var atomByIdx: [Int: NMRStructureAtom] = [:]
+            var adjPts: [Int: [CGPoint]] = [:]
             var cx: CGFloat = 0
             var cy: CGFloat = 0
+
             for a in atoms {
                 let p = CGPoint(
                     x: size.width * 0.5 + CGFloat(a.x - midX) * scale,
                     y: size.height * 0.5 - CGFloat(a.y - midY) * scale
                 )
                 pts[a.index] = p
+                atomByIdx[a.index] = a
                 cx += p.x
                 cy += p.y
             }
             let centroid = CGPoint(x: cx / CGFloat(atoms.count), y: cy / CGFloat(atoms.count))
 
-            // 1. Draw covalent bonds (single / double / triple)
+            for b in bonds {
+                if let p1 = pts[b.a], let p2 = pts[b.b] {
+                    adjPts[b.a, default: []].append(p2)
+                    adjPts[b.b, default: []].append(p1)
+                }
+            }
+
+            // Subtle Clayden textbook caption in top-left corner
+            let isH = (targetElement == "H")
+            let claydenAccent = isH
+                ? Color(red: 0.11, green: 0.43, blue: 0.88)   // Clayden cobalt blue for 1H
+                : Color(red: 0.82, green: 0.18, blue: 0.20)   // Clayden crimson red for 13C
+            let legend = Text(isH ? "¹H NMR  δ (ppm)" : "¹³C NMR  δ (ppm)")
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundColor(claydenAccent.opacity(0.85))
+            context.draw(legend, at: CGPoint(x: 12, y: 12), anchor: .topLeading)
+
+            // 1. Draw crisp ChemDraw/Clayden skeletal bonds (zero trim at implicit carbon vertices!)
+            let bondColor = Color.primary.opacity(0.85)
             for b in bonds {
                 guard let p1 = pts[b.a], let p2 = pts[b.b] else { continue }
+                let a1 = atomByIdx[b.a]
+                let a2 = atomByIdx[b.b]
                 let dx = p2.x - p1.x
                 let dy = p2.y - p1.y
                 let len = max(hypot(dx, dy), 1)
@@ -686,107 +716,237 @@ struct NMRStructure2DCanvas: View {
                 let uy = dy / len
                 let nx = -uy
                 let ny = ux
-                let trim: CGFloat = 11
-                guard len > 2 * trim else { continue }
-                let s = CGPoint(x: p1.x + ux * trim, y: p1.y + uy * trim)
-                let e = CGPoint(x: p2.x - ux * trim, y: p2.y - uy * trim)
 
-                let bondColor = Color.primary.opacity(0.65)
+                let trim1: CGFloat = (a1?.displayLabel.isEmpty == false) ? 13 : 0
+                let trim2: CGFloat = (a2?.displayLabel.isEmpty == false) ? 13 : 0
+                guard len > trim1 + trim2 + 2 else { continue }
+                let s = CGPoint(x: p1.x + ux * trim1, y: p1.y + uy * trim1)
+                let e = CGPoint(x: p2.x - ux * trim2, y: p2.y - uy * trim2)
+
                 if b.order >= 3 {
                     for off in [-3.4, 0.0, 3.4] {
                         var path = Path()
                         path.move(to: CGPoint(x: s.x + nx * off, y: s.y + ny * off))
                         path.addLine(to: CGPoint(x: e.x + nx * off, y: e.y + ny * off))
-                        context.stroke(path, with: .color(bondColor), lineWidth: 1.5)
+                        context.stroke(path, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                     }
                 } else if b.order == 2 {
-                    for off in [-2.3, 2.3] {
+                    for off in [-2.4, 2.4] {
                         var path = Path()
                         path.move(to: CGPoint(x: s.x + nx * off, y: s.y + ny * off))
                         path.addLine(to: CGPoint(x: e.x + nx * off, y: e.y + ny * off))
-                        context.stroke(path, with: .color(bondColor), lineWidth: 1.7)
+                        context.stroke(path, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
                     }
                 } else {
                     var path = Path()
                     path.move(to: s)
                     path.addLine(to: e)
-                    context.stroke(path, with: .color(bondColor), lineWidth: 1.8)
+                    context.stroke(path, with: .color(bondColor), style: StrokeStyle(lineWidth: 1.85, lineCap: .round))
                 }
             }
 
-            // 2. Draw clean circle-free element labels
+            // 2. Draw explicit heteroatom / terminal group labels (O, OH, NH2, N, Cl, etc.)
             for a in atoms {
-                guard let p = pts[a.index] else { continue }
-                let isTarget = (a.symbol == targetElement && a.deltaPpm != nil)
-                let isSelected = (selectedGroupId != nil && a.groupId == selectedGroupId && isTarget)
-                let atomColor: Color = {
-                    if isTarget { return nmrColor(for: a.groupId) }
+                guard let p = pts[a.index], !a.displayLabel.isEmpty else { continue }
+                let labelColor: Color = {
                     switch a.symbol {
-                    case "O": return Color(red: 0.88, green: 0.22, blue: 0.22)
-                    case "N": return Color(red: 0.20, green: 0.45, blue: 0.92)
-                    case "S": return Color(red: 0.78, green: 0.62, blue: 0.05)
-                    case "F", "Cl": return Color(red: 0.16, green: 0.68, blue: 0.34)
+                    case "O": return Color(red: 0.85, green: 0.18, blue: 0.18)
+                    case "N": return Color(red: 0.16, green: 0.42, blue: 0.90)
+                    case "S": return Color(red: 0.76, green: 0.58, blue: 0.04)
+                    case "F", "Cl": return Color(red: 0.14, green: 0.65, blue: 0.32)
                     default: return Color.primary
                     }
                 }()
-
-                if isSelected {
-                    let halo = Path(ellipseIn: CGRect(x: p.x - 12, y: p.y - 12, width: 24, height: 24))
-                    context.fill(halo, with: .color(atomColor.opacity(0.22)))
-                }
-
-                let sym = Text(a.symbol)
-                    .font(.system(size: isTarget ? 14 : 13, weight: .bold, design: .rounded))
-                    .foregroundColor(atomColor)
-                context.draw(sym, at: p, anchor: .center)
+                let txt = Text(a.displayLabel)
+                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(labelColor)
+                context.draw(txt, at: p, anchor: .center)
             }
 
-            // 3. Draw ppm shift pills on targetElement (H or C) atoms with outward offset + collision avoidance
-            var placedPills: [CGRect] = []
-            for a in atoms where a.symbol == targetElement {
-                guard let p = pts[a.index], let delta = a.deltaPpm else { continue }
-                let color = nmrColor(for: a.groupId)
-                let isHighlighted = (selectedGroupId == nil || selectedGroupId == a.groupId)
-                let formatted = String(format: targetElement == "H" ? "%.2f" : "%.1f", delta)
-                let pillW = CGFloat(formatted.count) * 6.2 + 10
-                let pillH: CGFloat = 15.5
+            // Helper: compute clean exterior bisector unit vector pointing away from bonds
+            func outwardVector(for idx: Int, at p: CGPoint) -> CGPoint {
+                let nbrs = adjPts[idx] ?? []
+                if nbrs.isEmpty {
+                    return CGPoint(x: 0, y: -1)
+                }
+                var sumX: CGFloat = 0
+                var sumY: CGFloat = 0
+                for np in nbrs {
+                    let vx = np.x - p.x
+                    let vy = np.y - p.y
+                    let vl = max(hypot(vx, vy), 1)
+                    sumX += vx / vl
+                    sumY += vy / vl
+                }
+                let sl = hypot(sumX, sumY)
+                if sl > 0.15 {
+                    // Point directly opposite the sum of incident bond vectors!
+                    return CGPoint(x: -sumX / sl, y: -sumY / sl)
+                }
+                // Fallback: radially outward from molecule centroid
+                let cxv = p.x - centroid.x
+                let cyv = p.y - centroid.y
+                let cl = hypot(cxv, cyv)
+                return cl > 2 ? CGPoint(x: cxv / cl, y: cyv / cl) : CGPoint(x: 0, y: -1)
+            }
 
-                // Push outward from molecule centroid so badges don't sit on top of bonds
-                var dx = p.x - centroid.x
-                var dy = p.y - centroid.y
-                let dlen = hypot(dx, dy)
-                if dlen < 4 {
-                    dx = 0; dy = -1
-                } else {
-                    dx /= dlen; dy /= dlen
+            // Helper: draw thin Clayden straight pointer line with delicate filled arrowhead
+            func drawClaydenArrow(from start: CGPoint, to tip: CGPoint, color: Color, lineWidth: CGFloat) {
+                let dx = tip.x - start.x
+                let dy = tip.y - start.y
+                let len = hypot(dx, dy)
+                guard len > 7 else { return }
+                let ux = dx / len
+                let uy = dy / len
+                let nx = -uy
+                let ny = ux
+
+                var shaft = Path()
+                shaft.move(to: start)
+                shaft.addLine(to: CGPoint(x: tip.x - ux * 4.5, y: tip.y - uy * 4.5))
+                context.stroke(shaft, with: .color(color), lineWidth: lineWidth)
+
+                let headLen: CGFloat = 5.5
+                let headHalfW: CGFloat = 2.5
+                var head = Path()
+                head.move(to: tip)
+                head.addLine(to: CGPoint(x: tip.x - ux * headLen + nx * headHalfW, y: tip.y - uy * headLen + ny * headHalfW))
+                head.addLine(to: CGPoint(x: tip.x - ux * headLen - nx * headHalfW, y: tip.y - uy * headLen - ny * headHalfW))
+                head.closeSubpath()
+                context.fill(head, with: .color(color))
+            }
+
+            // 3. Draw Clayden-style borderless shift labels + thin pointer arrows
+            var placedRects: [CGRect] = []
+
+            struct AnnotationItem {
+                let atomIndex: Int
+                let groupId: Int
+                let primaryText: String
+                let secondaryText: String
+                let anchorPoint: CGPoint
+                let dir: CGPoint
+                let isImplicitVertex: Bool
+            }
+
+            var items: [AnnotationItem] = []
+            for a in atoms {
+                guard let p = pts[a.index] else { continue }
+                let dir = outwardVector(for: a.index, at: p)
+                if isH {
+                    for (k, tag) in a.protonLabels.enumerated() {
+                        // Slight angular fan if diastereotopic protons share one carbon
+                        let fan = CGFloat(k) * 0.55 - CGFloat(a.protonLabels.count - 1) * 0.275
+                        let fx = dir.x * cos(fan) - dir.y * sin(fan)
+                        let fy = dir.x * sin(fan) + dir.y * cos(fan)
+                        items.append(AnnotationItem(
+                            atomIndex: a.index,
+                            groupId: tag.groupId,
+                            primaryText: String(format: "%.2f", tag.deltaPpm),
+                            secondaryText: "(\(tag.integration)H, \(tag.multiplicity))",
+                            anchorPoint: p,
+                            dir: CGPoint(x: fx, y: fy),
+                            isImplicitVertex: a.displayLabel.isEmpty
+                        ))
+                    }
+                } else if a.symbol == "C", let delta = a.deltaPpm, let gid = a.groupId {
+                    items.append(AnnotationItem(
+                        atomIndex: a.index,
+                        groupId: gid,
+                        primaryText: String(format: "%.1f", delta),
+                        secondaryText: "",
+                        anchorPoint: p,
+                        dir: dir,
+                        isImplicitVertex: a.displayLabel.isEmpty
+                    ))
+                }
+            }
+
+            for item in items {
+                let isHighlighted = (selectedGroupId == nil || selectedGroupId == item.groupId)
+                let isSelected = (selectedGroupId == item.groupId)
+                let groupColor = (selectedGroupId != nil)
+                    ? nmrColor(for: item.groupId)
+                    : nmrColor(for: item.groupId)
+                let ink = groupColor.opacity(isHighlighted ? 1.0 : 0.30)
+
+                // Highlight vertex dot when selected (or subtle dot on C vertex in 13C mode)
+                if isSelected {
+                    let halo = Path(ellipseIn: CGRect(
+                        x: item.anchorPoint.x - 7, y: item.anchorPoint.y - 7, width: 14, height: 14
+                    ))
+                    context.fill(halo, with: .color(groupColor.opacity(0.24)))
+                }
+                if !isH && item.isImplicitVertex {
+                    let dot = Path(ellipseIn: CGRect(
+                        x: item.anchorPoint.x - 2.3, y: item.anchorPoint.y - 2.3, width: 4.6, height: 4.6
+                    ))
+                    context.fill(dot, with: .color(ink))
                 }
 
-                var bx = p.x + dx * 21
-                var by = p.y + dy * 17
-                bx = min(max(bx, pillW / 2 + 4), size.width - pillW / 2 - 4)
-                by = min(max(by, pillH / 2 + 4), size.height - pillH / 2 - 4)
+                let fullText = item.secondaryText.isEmpty
+                    ? item.primaryText
+                    : "\(item.primaryText) \(item.secondaryText)"
+                let estW = CGFloat(fullText.count) * 5.9 + 8
+                let estH: CGFloat = 16
 
-                var rect = CGRect(x: bx - pillW / 2, y: by - pillH / 2, width: pillW, height: pillH)
+                // Place label cleanly outside the vertex along outward bisector
+                let dist: CGFloat = isH ? 34 : 26
+                let tipOffset: CGFloat = item.isImplicitVertex ? 5.5 : 13.5
+                var lx = item.anchorPoint.x + item.dir.x * (dist + estW * 0.22)
+                var ly = item.anchorPoint.y + item.dir.y * (dist + 4)
+                lx = min(max(lx, estW / 2 + 6), size.width - estW / 2 - 6)
+                ly = min(max(ly, estH / 2 + 22), size.height - estH / 2 - 6)
+
+                var rect = CGRect(x: lx - estW / 2, y: ly - estH / 2, width: estW, height: estH)
                 var tries = 0
-                while placedPills.contains(where: { $0.intersects(rect.insetBy(dx: -2, dy: -2)) }) && tries < 6 {
-                    let angle = CGFloat(tries + 1) * 0.75
-                    let rdx = dx * cos(angle) - dy * sin(angle)
-                    let rdy = dx * sin(angle) + dy * cos(angle)
-                    let nbx = min(max(p.x + rdx * 25, pillW / 2 + 4), size.width - pillW / 2 - 4)
-                    let nby = min(max(p.y + rdy * 21, pillH / 2 + 4), size.height - pillH / 2 - 4)
-                    rect = CGRect(x: nbx - pillW / 2, y: nby - pillH / 2, width: pillW, height: pillH)
+                while placedRects.contains(where: { $0.intersects(rect.insetBy(dx: -3, dy: -2)) }) && tries < 8 {
+                    let sign: CGFloat = (tries % 2 == 0) ? 1 : -1
+                    let ang = sign * CGFloat((tries / 2) + 1) * 0.45
+                    let rx = item.dir.x * cos(ang) - item.dir.y * sin(ang)
+                    let ry = item.dir.x * sin(ang) + item.dir.y * cos(ang)
+                    let extra = CGFloat(tries / 2) * 5
+                    let nlx = min(max(item.anchorPoint.x + rx * (dist + extra + estW * 0.22), estW / 2 + 6), size.width - estW / 2 - 6)
+                    let nly = min(max(item.anchorPoint.y + ry * (dist + extra + 4), estH / 2 + 22), size.height - estH / 2 - 6)
+                    rect = CGRect(x: nlx - estW / 2, y: nly - estH / 2, width: estW, height: estH)
                     tries += 1
                 }
-                placedPills.append(rect)
+                placedRects.append(rect)
 
-                let pill = Path(roundedRect: rect, cornerRadius: 4.5)
-                context.fill(pill, with: .color(Color(.systemBackground).opacity(isHighlighted ? 0.94 : 0.6)))
-                context.stroke(pill, with: .color(color.opacity(isHighlighted ? 0.95 : 0.35)), lineWidth: isHighlighted ? 1.1 : 0.7)
+                // Compute pointer arrow from edge of text rect toward the atom vertex
+                let vx = item.anchorPoint.x - rect.midX
+                let vy = item.anchorPoint.y - rect.midY
+                let vlen = max(hypot(vx, vy), 1)
+                let ux = vx / vlen
+                let uy = vy / vlen
 
-                let txt = Text(formatted)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(color.opacity(isHighlighted ? 1.0 : 0.45))
-                context.draw(txt, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+                // Start slightly outside the text bounding box
+                let startOff = min(vlen * 0.45, abs(ux) * (estW * 0.52) + abs(uy) * (estH * 0.55))
+                let arrowStart = CGPoint(x: rect.midX + ux * startOff, y: rect.midY + uy * startOff)
+                let arrowTip = CGPoint(x: item.anchorPoint.x - ux * tipOffset, y: item.anchorPoint.y - uy * tipOffset)
+
+                drawClaydenArrow(
+                    from: arrowStart,
+                    to: arrowTip,
+                    color: ink.opacity(0.85),
+                    lineWidth: isSelected ? 1.35 : 0.95
+                )
+
+                // Borderless Clayden textbook typography: bold shift + lighter (nH, mult)
+                if item.secondaryText.isEmpty {
+                    let t = Text(item.primaryText)
+                        .font(.system(size: isSelected ? 12 : 11, weight: .bold, design: .rounded))
+                        .foregroundColor(ink)
+                    context.draw(t, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+                } else {
+                    let combined = Text(item.primaryText)
+                        .font(.system(size: isSelected ? 11.5 : 10.5, weight: .bold, design: .rounded))
+                        .foregroundColor(ink)
+                    + Text(" " + item.secondaryText)
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundColor(ink.opacity(0.82))
+                    context.draw(combined, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+                }
             }
         }
     }

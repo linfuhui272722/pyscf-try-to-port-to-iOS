@@ -1058,28 +1058,112 @@ def run_nmr(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = Non
         for ai in g["atomIndices"]:
             atom_group_map[ai] = g["groupId"]
 
-    # Build clean textbook 2D coordinates for on-structure ppm annotation
-    chosen = list(range(n))
-    bonded_set = {(b["a"], b["b"]) for b in bonds}
-    proj_atoms, _ = _project_molecule_2d(atoms, chosen, bonded_set)
-    structure_atoms: list[dict[str, Any]] = []
-    for idx, pa in enumerate(proj_atoms):
-        orig_idx = int(pa.get("index", idx))
-        entry = all_atoms_payload[orig_idx]
-        structure_atoms.append({
-            "index": orig_idx,
-            "symbol": _sym(atoms[orig_idx]),
-            "x": round(float(pa["x"]), 4),
-            "y": round(float(pa["y"]), 4),
-            "deltaPpm": entry["deltaPpm"],
-            "shieldingPpm": entry["shieldingPpm"],
-            "groupId": atom_group_map.get(orig_idx),
-        })
+    # Build Clayden-style skeletal 2D coordinates for clean textbook NMR annotation.
+    heavy_indices = [i for i in range(n) if _sym(atoms[i]) != "H"]
+    use_skeletal = len(heavy_indices) >= 2
+    h_group_by_id = {g["groupId"]: g for g in h_groups}
+    sub_digits = {2: "₂", 3: "₃", 4: "₄"}
 
-    structure_bonds = [
-        {"a": b["a"], "b": b["b"], "order": int(b["order"])}
-        for b in bonds
-    ]
+    if use_skeletal:
+        heavy_set = set(heavy_indices)
+        heavy_bonds = [b for b in bonds if b["a"] in heavy_set and b["b"] in heavy_set]
+        heavy_bonded_set = {(b["a"], b["b"]) for b in heavy_bonds}
+        proj_atoms, _ = _project_molecule_2d(atoms, heavy_indices, heavy_bonded_set)
+
+        structure_atoms: list[dict[str, Any]] = []
+        for idx, pa in enumerate(proj_atoms):
+            orig_idx = int(pa.get("index", idx))
+            if orig_idx not in heavy_set:
+                continue
+            sym = _sym(atoms[orig_idx])
+            entry = all_atoms_payload[orig_idx]
+            h_nbrs = [nb for nb, _ in adj[orig_idx] if _sym(atoms[nb]) == "H"]
+            heavy_deg = sum(1 for nb, _ in adj[orig_idx] if _sym(atoms[nb]) != "H")
+
+            seen_gids: list[int] = []
+            proton_labels: list[dict[str, Any]] = []
+            for hi in h_nbrs:
+                gid = atom_group_map.get(hi)
+                if gid is not None and gid not in seen_gids:
+                    seen_gids.append(gid)
+                    g = h_group_by_id[gid]
+                    proton_labels.append({
+                        "groupId": gid,
+                        "label": g["label"],
+                        "deltaPpm": g["deltaPpm"],
+                        "integration": g["integration"],
+                        "multiplicity": g["multiplicity"],
+                    })
+
+            if sym == "C":
+                if heavy_deg == 0:
+                    disp = "C" + (f"H{sub_digits.get(len(h_nbrs), str(len(h_nbrs)) if len(h_nbrs) > 1 else '')}" if h_nbrs else "")
+                else:
+                    disp = ""
+            else:
+                if len(h_nbrs) == 0:
+                    disp = sym
+                elif len(h_nbrs) == 1:
+                    disp = f"{sym}H"
+                else:
+                    disp = f"{sym}H{sub_digits.get(len(h_nbrs), str(len(h_nbrs)))}"
+
+            structure_atoms.append({
+                "index": orig_idx,
+                "symbol": sym,
+                "displayLabel": disp,
+                "implicitHCount": len(h_nbrs),
+                "heavyDegree": heavy_deg,
+                "x": round(float(pa["x"]), 4),
+                "y": round(float(pa["y"]), 4),
+                "deltaPpm": entry["deltaPpm"],
+                "shieldingPpm": entry["shieldingPpm"],
+                "groupId": atom_group_map.get(orig_idx),
+                "protonLabels": proton_labels,
+            })
+
+        structure_bonds = [
+            {"a": b["a"], "b": b["b"], "order": int(b["order"])}
+            for b in heavy_bonds
+        ]
+    else:
+        chosen = list(range(n))
+        bonded_set = {(b["a"], b["b"]) for b in bonds}
+        proj_atoms, _ = _project_molecule_2d(atoms, chosen, bonded_set)
+        structure_atoms = []
+        for idx, pa in enumerate(proj_atoms):
+            orig_idx = int(pa.get("index", idx))
+            sym = _sym(atoms[orig_idx])
+            entry = all_atoms_payload[orig_idx]
+            gid = atom_group_map.get(orig_idx)
+            proton_labels = []
+            if sym == "H" and gid is not None and gid in h_group_by_id:
+                g = h_group_by_id[gid]
+                proton_labels.append({
+                    "groupId": gid,
+                    "label": g["label"],
+                    "deltaPpm": g["deltaPpm"],
+                    "integration": g["integration"],
+                    "multiplicity": g["multiplicity"],
+                })
+            structure_atoms.append({
+                "index": orig_idx,
+                "symbol": sym,
+                "displayLabel": sym,
+                "implicitHCount": 0,
+                "heavyDegree": len(adj[orig_idx]),
+                "x": round(float(pa["x"]), 4),
+                "y": round(float(pa["y"]), 4),
+                "deltaPpm": entry["deltaPpm"],
+                "shieldingPpm": entry["shieldingPpm"],
+                "groupId": gid,
+                "protonLabels": proton_labels,
+            })
+
+        structure_bonds = [
+            {"a": b["a"], "b": b["b"], "order": int(b["order"])}
+            for b in bonds
+        ]
 
     wall_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     return {
@@ -1099,6 +1183,7 @@ def run_nmr(mf, atoms: list[dict[str, Any]], params: dict[str, Any] | None = Non
             "spectrum": _simulate_nmr_curve(c_groups, "C", freq_mhz=100.6),
         },
         "structure2D": {
+            "isSkeletal": use_skeletal,
             "atoms": structure_atoms,
             "bonds": structure_bonds,
         },
