@@ -398,6 +398,7 @@ struct AtomCharge: Identifiable, Hashable {
     var index: Int
     var element: String
     var charge: Double
+    var spin: Double?
 
     var id: Int { index }
 
@@ -405,16 +406,19 @@ struct AtomCharge: Identifiable, Hashable {
         index = json.integer("index") ?? 0
         element = json.value("element") as String? ?? "?"
         charge = json.number("charge") ?? 0
+        spin = json.number("spin")
     }
 }
 
 struct MullikenAnalysis {
     var perAtom: [AtomCharge]
     var perElement: [String: Double]
+    var spinDensities: [Double]
 
     init(_ json: JSONObject) {
         perAtom = json.objects("perAtom").map(AtomCharge.init)
         perElement = json.doubleMap("perElement")
+        spinDensities = json.doubles("spinDensities")
     }
 }
 
@@ -785,6 +789,7 @@ struct LocalizedOrbitalComponent: Identifiable, Hashable {
 /// plausible-looking number that is actually wrong.
 struct MayerAnalysis {
     var bonds: [MayerBond]
+    var matrix: [[Double]]
     var total: Double
     var expectedTotal: Double
 
@@ -792,6 +797,8 @@ struct MayerAnalysis {
 
     init(_ json: JSONObject) {
         bonds = json.objects("bonds").map(MayerBond.init)
+        matrix = (json.raw["matrix"] as? [[Any]])?
+            .map { $0.compactMap { ($0 as? NSNumber)?.doubleValue } } ?? []
         total = json.number("total") ?? 0
         expectedTotal = json.number("expectedTotal") ?? 0
     }
@@ -1243,6 +1250,14 @@ struct ScfResult {
     /// Intrinsic localisation (Pipek-Mezey, Foster-Boys, ER), when requested.
     var localization: LocalizationResult?
     var mayer: MayerAnalysis?
+    var wiberg: WibergAnalysis?
+    var lowdin: [AtomCharge]
+    var nuclearRepulsion: Double?
+    var spinSquared: Double?
+    var alphaOrbitalEnergies: [Double]
+    var betaOrbitalEnergies: [Double]
+    var alphaOccupations: [Double]
+    var betaOccupations: [Double]
     var wallTimeMs: Double
     var log: String
     var correlationEnergy: Double?
@@ -1320,6 +1335,14 @@ struct ScfResult {
         localizedOrbitals = json.object("localizedOrbitals").map(LocalizedOrbitals.init)
         localization = json.object("localization").map(LocalizationResult.init)
         mayer = json.object("mayer").map(MayerAnalysis.init)
+        wiberg = json.object("wiberg").map(WibergAnalysis.init)
+        lowdin = json.object("lowdin")?.objects("perAtom").map(AtomCharge.init) ?? []
+        nuclearRepulsion = json.number("nuclearRepulsion")
+        spinSquared = json.number("spinSquared")
+        alphaOrbitalEnergies = json.doubles("alphaOrbitalEnergies")
+        betaOrbitalEnergies = json.doubles("betaOrbitalEnergies")
+        alphaOccupations = json.doubles("alphaOccupations")
+        betaOccupations = json.doubles("betaOccupations")
         wallTimeMs = json.number("wallTimeMs") ?? 0
         log = json.value("log") as String? ?? ""
         correlationEnergy = json.number("correlationEnergy")

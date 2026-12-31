@@ -526,6 +526,50 @@ final class AppModel: ObservableObject {
         HistoryReport.text(for: history)
     }
 
+    /// Gaussian-compatible `.txt` export for the current live Results screen,
+    /// bundling SCF/DFT, geometry optimisation, bond scan, E(2), EzReson, IR,
+    /// and GIAO NMR whenever present.
+    func currentGaussianReport() -> (text: String, fileName: String)? {
+        guard result != nil || optimisation != nil else { return nil }
+        let bundle = GaussianReport.Bundle(
+            atomsSpec: atomSpec,
+            charge: charge,
+            spin: spin,
+            basis: basis,
+            functional: (calculation == .dft || calculation == .optimise) ? functional : nil,
+            date: Date(),
+            scf: result,
+            optimisation: optimisation,
+            scan: scan,
+            perturbation: perturbation,
+            resonance: resonance,
+            ir: irResult,
+            nmr: nmrResult
+        )
+        let formula = AtomSpec.formula(atomSpec)
+        let methodTag = result?.method.split(separator: "/").first.map(String.init)
+            ?? optimisation?.method.split(separator: "/").first.map(String.init)
+            ?? "SCF"
+        let name = GaussianReport.fileName(formula: formula, method: methodTag, basis: basis)
+        return (GaussianReport.text(for: bundle), name)
+    }
+
+    /// Gaussian-compatible `.txt` export for one saved history entry,
+    /// automatically bundling linked follow-up analyses for the same molecule.
+    func gaussianReport(for entry: HistoryEntry) -> (text: String, fileName: String) {
+        let text = GaussianReport.text(for: entry, allHistory: history)
+        let methodTag = (entry.functional?.isEmpty == false)
+            ? (entry.functional ?? entry.method)
+            : entry.method
+        let name = GaussianReport.fileName(
+            formula: entry.formula,
+            method: methodTag,
+            basis: entry.basis,
+            date: entry.date
+        )
+        return (text, name)
+    }
+
     /// Records the result of a completed run.
     ///
     /// Called from the run path after the result is published, so a run that

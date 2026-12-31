@@ -418,3 +418,4 @@
 "results.ir.qualityPrecise" = "精确";
 "results.ir.badgeFast" = "当前模式：快速（level-1 DFT 网格，CPHF 1e-6）";
 "results.ir.badgePrecise" = "当前模式：精确（标准 DFT 网格，CPHF 1e-9）";
+"results.export.gaussian" = "一键导出";

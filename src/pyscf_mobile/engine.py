@@ -532,17 +532,68 @@ def _mulliken(mf, atoms: list[dict]) -> dict | None:
     charges = np.asarray(charges, dtype=float)
     if charges.ndim == 0 or charges.shape[0] != len(atoms):
         return None
-    per_atom = [
-        {"index": i, "element": a["element"], "charge": round(float(c), 6)}
-        for i, (a, c) in enumerate(zip(atoms, charges))
-    ]
+    spin_densities = None
+    try:
+        dm = np.asarray(mf.make_rdm1(), dtype=float)
+        if dm.ndim == 3 and dm.shape[0] == 2:
+            ovlp = np.asarray(mf.get_ovlp(), dtype=float)
+            spin_ao = np.einsum("ij,ji->i", dm[0] - dm[1], ovlp)
+            ranges = _ao_ranges(mf)
+            spin_densities = [
+                round(float(spin_ao[r[0]:r[1]].sum()), 6) for r in ranges
+            ]
+    except Exception:
+        spin_densities = None
+    per_atom = []
+    for i, (a, c) in enumerate(zip(atoms, charges)):
+        item: dict[str, Any] = {
+            "index": i,
+            "element": a["element"],
+            "charge": round(float(c), 6),
+        }
+        if spin_densities is not None and i < len(spin_densities):
+            item["spin"] = spin_densities[i]
+        per_atom.append(item)
     totals: dict[str, float] = {}
     for entry in per_atom:
         totals[entry["element"]] = totals.get(entry["element"], 0.0) + entry["charge"]
-    return {
+    out: dict[str, Any] = {
         "perAtom": per_atom,
         "perElement": {k: round(v, 6) for k, v in sorted(totals.items())},
     }
+    if spin_densities is not None:
+        out["spinDensities"] = spin_densities
+    return out
+
+
+def _lowdin(mf, atoms: list[dict]) -> dict | None:
+    try:
+        dm = np.asarray(mf.make_rdm1(), dtype=float)
+        if dm.ndim == 3:
+            dm_tot = dm[0] + dm[1]
+        elif dm.ndim == 2:
+            dm_tot = dm
+        else:
+            return None
+        ovlp = np.asarray(mf.get_ovlp(), dtype=float)
+        eigvals, eigvecs = np.linalg.eigh(ovlp)
+        eigvals = np.maximum(eigvals, 1e-12)
+        s_half = (eigvecs * np.sqrt(eigvals)) @ eigvecs.T
+        pop_ao = np.diag(s_half @ dm_tot @ s_half)
+        ranges = _ao_ranges(mf)
+        atom_charges = mf.mol.atom_charges()
+        per_atom = []
+        for i, a in enumerate(atoms):
+            pop_i = float(pop_ao[ranges[i][0]:ranges[i][1]].sum())
+            chg_i = float(atom_charges[i]) - pop_i
+            per_atom.append({
+                "index": i,
+                "element": a["element"],
+                "charge": round(chg_i, 6),
+            })
+        return {"perAtom": per_atom}
+    except Exception:
+        return None
 
 
 def _mayer_bond_orders(mf, atoms: list[dict]) -> dict | None:
@@ -599,8 +650,22 @@ def _mayer_bond_orders(mf, atoms: list[dict]) -> dict | None:
             }
         )
 
+    n_atoms = len(atoms)
+    matrix = [[0.0] * n_atoms for _ in range(n_atoms)]
+    for i in range(n_atoms):
+        r_i = ranges[i]
+        for j in range(i + 1, n_atoms):
+            r_j = ranges[j]
+            val = float(population[r_i[0]:r_i[1], r_j[0]:r_j[1]].sum())
+            rval = round(val, 6)
+            matrix[i][j] = rval
+            matrix[j][i] = rval
+    for i in range(n_atoms):
+        matrix[i][i] = round(sum(matrix[i][j] for j in range(n_atoms) if j != i), 6)
+
     return {
         "bonds": bonds,
+        "matrix": matrix,
         "total": round(float(population.sum()), 6),
         # Mayer's sum rule: every B_AB over all atom pairs, diagonal included,
         # equals twice the electron count. A mismatch means the density or the
@@ -1108,6 +1173,28 @@ def _electronic_structure(mf, atoms, include, localization: str | None = None,
         "orbitalEnergies": [round(float(e), 8) for e in mo_energy],
         "occupations": [round(float(o), 6) for o in mo_occ],
     }
+    if not periodic_run:
+        try:
+            result["nuclearRepulsion"] = round(float(mf.mol.energy_nuc()), 10)
+        except Exception:
+            pass
+        try:
+            raw_e = np.asarray(mf.mo_energy, dtype=float)
+            raw_o = np.asarray(mf.mo_occ, dtype=float)
+            if raw_e.ndim == 2 and raw_e.shape[0] == 2:
+                result["alphaOrbitalEnergies"] = [round(float(e), 8) for e in raw_e[0]]
+                result["betaOrbitalEnergies"] = [round(float(e), 8) for e in raw_e[1]]
+                result["alphaOccupations"] = [round(float(o), 6) for o in raw_o[0]]
+                result["betaOccupations"] = [round(float(o), 6) for o in raw_o[1]]
+        except Exception:
+            pass
+        try:
+            if hasattr(mf, "spin_square") and (int(mf.mol.spin) > 0 or np.asarray(mf.mo_energy).ndim == 2):
+                s2, mult = mf.spin_square()
+                result["spinSquared"] = round(float(s2), 6)
+                result["spinMultiplicity"] = round(float(mult), 6)
+        except Exception:
+            pass
     if periodic_run:
         result["cell"] = _cell_payload(mf, params)
         result["nLocalizedOrbitals"] = None
@@ -1129,6 +1216,7 @@ def _electronic_structure(mf, atoms, include, localization: str | None = None,
         # out rather than paying for three O(N^2) analyses per geometry.
         result["dipole"] = _dipole(mf)
         result["mulliken"] = _mulliken(mf, atoms)
+        result["lowdin"] = _lowdin(mf, atoms)
         # Which atom and which shell each orbital is built from.  Computed here
         # rather than on demand because the viewer's orbital list annotates
         # every entry, so a per-orbital round trip would be one call per button.

@@ -10,6 +10,7 @@ import SwiftUI
 
 struct ResultsView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var shareFile: SharedFile?
 
     var body: some View {
         ScrollView {
@@ -48,6 +49,28 @@ struct ResultsView: View {
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle(L("screen.results"))
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    exportGaussianReport()
+                } label: {
+                    Label(L("results.export.gaussian"), systemImage: "square.and.arrow.up")
+                        .labelStyle(.titleAndIcon)
+                }
+                .disabled(model.result == nil && model.optimisation == nil)
+            }
+        }
+        .sheet(item: $shareFile) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    private func exportGaussianReport() {
+        guard let report = model.currentGaussianReport() else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(report.fileName)
+        if (try? report.text.write(to: url, atomically: true, encoding: .utf8)) != nil {
+            shareFile = SharedFile(url: url)
+        }
     }
 
     private func logPanel(_ log: String) -> some View {

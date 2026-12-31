@@ -418,3 +418,4 @@
 "results.ir.qualityPrecise" = "Precise";
 "results.ir.badgeFast" = "Mode: Fast (level-1 DFT grid, CPHF 1e-6)";
 "results.ir.badgePrecise" = "Mode: Precise (full DFT grid, CPHF 1e-9)";
+"results.export.gaussian" = "Export .txt";

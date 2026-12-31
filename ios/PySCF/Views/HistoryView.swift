@@ -152,8 +152,8 @@ struct HistoryView: View {
     /// written to the temporary directory, which the system clears; the export
     /// is a hand-off, not a second copy of the history.
     private func share(_ entry: HistoryEntry) {
-        let text = model.historyText(for: entry)
-        if let url = writeTemporary(text: text, name: HistoryReport.fileName(for: entry)) {
+        let report = model.gaussianReport(for: entry)
+        if let url = writeTemporary(text: report.text, name: report.fileName) {
             activeSheet = .share(url)
         }
     }
@@ -280,14 +280,15 @@ struct HistoryDetailView: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
-                    let text = model.historyText(for: entry)
+                    let report = model.gaussianReport(for: entry)
                     let url = FileManager.default.temporaryDirectory
-                        .appendingPathComponent(HistoryReport.fileName(for: entry))
-                    if (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil {
+                        .appendingPathComponent(report.fileName)
+                    if (try? report.text.write(to: url, atomically: true, encoding: .utf8)) != nil {
                         shareFile = SharedFile(url: url)
                     }
                 } label: {
-                    Image(systemName: "square.and.arrow.up")
+                    Label(L("results.export.gaussian"), systemImage: "square.and.arrow.up")
+                        .labelStyle(.titleAndIcon)
                 }
             }
         }
