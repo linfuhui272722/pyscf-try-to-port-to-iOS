@@ -1393,6 +1393,8 @@ def run_geometry_optimisation(params: dict) -> dict:
         "spin": int(params.get("spin", 0)),
         "method": method,
         "xc": xc,
+        "solvent": params.get("solvent"),
+        "solventEps": params.get("solventEps"),
         "unit": "Angstrom",
     }
     for key in ("maxCycle", "convTol", "initGuess", "densityFit"):
