@@ -566,7 +566,7 @@ struct PerturbationPanel: View {
             // order the reader would otherwise have to impose.
             ForEach(e2.interactions.sorted { $0.energyKcal < $1.energyKcal }) { interaction in
                 VStack(alignment: .leading, spacing: 1) {
-                    MetricRow(label: interaction.description,
+                    MetricRow(label: interaction.nboDescription,
                               value: String(format: "%+.3f", interaction.energyKcal),
                               emphasised: interaction.energyKcal < -1)
                     Text(String(format: "%+.4f Ha coupling, %.3f Ha gap",

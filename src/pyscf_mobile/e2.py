@@ -125,6 +125,195 @@ def _fock_adapt_same_atom_blocks(
     return adapted, adapted_occ
 
 
+
+def _molecule_plane_normal(atoms: list[dict]) -> np.ndarray | None:
+    """Return unit normal of the molecular plane if the molecule is planar."""
+    if len(atoms) < 3:
+        return None
+    coords = np.array([a["xyz"] for a in atoms], dtype=float)
+    centered = coords - coords.mean(axis=0, keepdims=True)
+    try:
+        _u, svals, vt = np.linalg.svd(centered, full_matrices=False)
+    except np.linalg.LinAlgError:
+        return None
+    # Planar if smallest singular value is negligible compared to molecular span
+    if len(svals) == 3 and svals[0] > 1e-3 and svals[2] < 0.08:
+        n = vt[2]
+        norm = float(np.linalg.norm(n))
+        if norm > 1e-8:
+            return n / norm
+    return None
+
+
+def _parse_atom_indices(label: str, n_atoms: int) -> list[int]:
+    """Parse 1-based atom indices from Lewis labels like 'O2' or 'N1-O3'."""
+    import re
+    idxs = [int(m) - 1 for m in re.findall(r"(\d+)", label)]
+    return [i for i in idxs if 0 <= i < n_atoms]
+
+
+def _ao_shell_map(mol) -> tuple[dict[int, list[int]], dict[int, list[list[int]]], dict[int, list[int]]]:
+    """Map each atom to its s AO indices, grouped (px,py,pz) triplets, and d/higher AO indices."""
+    s_map: dict[int, list[int]] = {}
+    p_map: dict[int, list[list[int]]] = {}
+    d_map: dict[int, list[int]] = {}
+    labels = mol.ao_labels(fmt=False)
+    # Track current atom's p triplets by (atom_idx, shell_label)
+    p_buckets: dict[tuple[int, str], dict[str, int]] = {}
+    for ao_idx, (atom_idx, _sym, shell, sub) in enumerate(labels):
+        if sub == "":
+            if "s" in shell:
+                s_map.setdefault(atom_idx, []).append(ao_idx)
+            else:
+                d_map.setdefault(atom_idx, []).append(ao_idx)
+        elif sub in ("x", "y", "z") and "p" in shell:
+            p_buckets.setdefault((atom_idx, shell), {})[sub] = ao_idx
+        else:
+            d_map.setdefault(atom_idx, []).append(ao_idx)
+    for (atom_idx, _shell), xyz in p_buckets.items():
+        if "x" in xyz and "y" in xyz and "z" in xyz:
+            p_map.setdefault(atom_idx, []).append([xyz["x"], xyz["y"], xyz["z"]])
+        else:
+            d_map.setdefault(atom_idx, []).extend(xyz.values())
+    return s_map, p_map, d_map
+
+
+def _build_nbo_labels(
+    mol,
+    atoms: list[dict],
+    overlap: np.ndarray,
+    coefficients: np.ndarray,
+    types: list[str],
+    base_labels: list[str],
+    spin_tag: str | None,
+) -> list[str]:
+    """Classify each Lewis orbital into NBO-style σ/π/σ*/π*/n_σ/n_π/RY* labels."""
+    # Symmetric orthogonalization S^(1/2) C gives non-negative, basis-balanced weights.
+    evals, evecs = np.linalg.eigh(0.5 * (overlap + overlap.T))
+    evals_safe = np.clip(evals, 1e-12, None)
+    s_half = (evecs * np.sqrt(evals_safe)) @ evecs.T
+    c_low = s_half @ coefficients
+
+    s_map, p_map, d_map = _ao_shell_map(mol)
+    plane_n = _molecule_plane_normal(atoms)
+    coords = np.array([a["xyz"] for a in atoms], dtype=float)
+    n_atoms = len(atoms)
+
+    raw_names: list[str] = []
+    for col, (orb_type, lbl) in enumerate(zip(types, base_labels)):
+        c = c_low[:, col]
+        atom_idxs = _parse_atom_indices(lbl, n_atoms)
+        pretty_lbl = lbl.replace("-", "–")
+
+        if orb_type in ("bonding", "antiBonding") and len(atom_idxs) >= 2:
+            i, j = atom_idxs[0], atom_idxs[1]
+            axis = coords[j] - coords[i]
+            axis_norm = float(np.linalg.norm(axis))
+            u = axis / axis_norm if axis_norm > 1e-6 else np.array([0.0, 0.0, 1.0])
+
+            w_s = 0.0
+            w_par = 0.0
+            w_perp = 0.0
+            for a in (i, j):
+                for idx in s_map.get(a, []):
+                    w_s += float(c[idx] ** 2)
+                for px, py, pz in p_map.get(a, []):
+                    pv = np.array([c[px], c[py], c[pz]], dtype=float)
+                    ptot = float(np.dot(pv, pv))
+                    ppar = float(np.dot(pv, u)) ** 2
+                    w_par += ppar
+                    w_perp += max(0.0, ptot - ppar)
+
+            tot = w_s + w_par + w_perp
+            sym = "π" if (tot > 1e-8 and (w_perp / tot) > 0.60) else "σ"
+            star = "*" if orb_type == "antiBonding" else ""
+            raw_names.append(f"{sym}{star}({pretty_lbl})")
+
+        elif orb_type == "lonePair" and len(atom_idxs) >= 1:
+            a = atom_idxs[0]
+            w_s = sum(float(c[idx] ** 2) for idx in s_map.get(a, []))
+            w_p = 0.0
+            w_p_out = 0.0
+            w_p_in = 0.0
+            lin_axis = None
+            if len(atoms) >= 2:
+                _cc = coords - coords.mean(axis=0, keepdims=True)
+                try:
+                    _u, _sv, _vt = np.linalg.svd(_cc, full_matrices=False)
+                    if len(_sv) >= 2 and _sv[0] > 1e-3 and _sv[1] < 0.08:
+                        lin_axis = _vt[0] / float(np.linalg.norm(_vt[0]))
+                except np.linalg.LinAlgError:
+                    pass
+            w_p_perp_lin = 0.0
+            for px, py, pz in p_map.get(a, []):
+                pv = np.array([c[px], c[py], c[pz]], dtype=float)
+                ptot = float(np.dot(pv, pv))
+                w_p += ptot
+                if lin_axis is not None:
+                    ppar = float(np.dot(pv, lin_axis)) ** 2
+                    w_p_perp_lin += max(0.0, ptot - ppar)
+                elif plane_n is not None:
+                    pout = float(np.dot(pv, plane_n)) ** 2
+                    w_p_out += pout
+                    w_p_in += max(0.0, ptot - pout)
+            tot = w_s + w_p
+            if tot > 1e-8 and (w_s / tot) > 0.55:
+                kind_tag = "n_s"
+            elif lin_axis is not None and tot > 1e-8 and (w_p_perp_lin / tot) > 0.60:
+                kind_tag = "n_π"
+            elif plane_n is not None and tot > 1e-8 and (w_p_out / tot) > 0.60:
+                kind_tag = "n_π"
+            elif plane_n is not None and tot > 1e-8 and (w_p_in / tot) > 0.60:
+                kind_tag = "n_σ"
+            elif tot > 1e-8 and (w_p / tot) > 0.80:
+                kind_tag = "n_p"
+            else:
+                kind_tag = "n"
+            raw_names.append(f"{kind_tag}({pretty_lbl})")
+
+        elif orb_type == "rydberg" and len(atom_idxs) >= 1:
+            a = atom_idxs[0]
+            w_s = sum(float(c[idx] ** 2) for idx in s_map.get(a, []))
+            w_p = sum(float(c[px]**2 + c[py]**2 + c[pz]**2) for px, py, pz in p_map.get(a, []))
+            w_d = sum(float(c[idx] ** 2) for idx in d_map.get(a, []))
+            if w_d >= w_s and w_d >= w_p and w_d > 0.15:
+                sub = "d"
+            elif w_p >= w_s and w_p > 0.15:
+                sub = "p"
+            else:
+                sub = "s"
+            raw_names.append(f"RY*_{sub}({pretty_lbl})")
+
+        else:
+            star = "*" if orb_type == "antiBonding" else ""
+            raw_names.append(f"{pretty_lbl}{star}")
+
+    # Add subscript numbers when two orbitals share the exact same raw name (e.g. π₁, π₂)
+    from collections import Counter
+    subscripts = "₀₁₂₃₄₅₆₇₈₉"
+    def _sub(n: int) -> str:
+        return "".join(subscripts[int(ch)] for ch in str(n))
+
+    counts = Counter(raw_names)
+    seen: dict[str, int] = {}
+    final_names: list[str] = []
+    for name in raw_names:
+        if counts[name] > 1:
+            k = seen.get(name, 0) + 1
+            seen[name] = k
+            if "(" in name:
+                head, tail = name.split("(", 1)
+                numbered = f"{head}{_sub(k)}({tail}"
+            else:
+                numbered = f"{name}{_sub(k)}"
+        else:
+            numbered = name
+        if spin_tag:
+            numbered = f"{numbered} ({spin_tag})"
+        final_names.append(numbered)
+    return final_names
+
+
 def _compute_channel(
     mf,
     atoms: list[dict],
@@ -162,6 +351,10 @@ def _compute_channel(
 
     coefficients, occupancies = _fock_adapt_same_atom_blocks(
         mf, fock, dm, raw_coefficients, raw_occupancies, types, base_labels
+    )
+    overlap_mat = np.asarray(mf.get_ovlp(), dtype=float)
+    nbo_labels = _build_nbo_labels(
+        mf.mol, atoms, overlap_mat, coefficients, types, base_labels, spin_tag
     )
 
     donor_indices = [i for i, t in enumerate(types) if t in _DONOR_TYPES]
@@ -202,6 +395,8 @@ def _compute_channel(
                 "acceptor": index_offset + acceptor_global,
                 "donorLabel": labels[donor_global],
                 "acceptorLabel": labels[acceptor_global],
+                "donorNboLabel": nbo_labels[donor_global],
+                "acceptorNboLabel": nbo_labels[acceptor_global],
                 "donorType": types[donor_global],
                 "acceptorType": types[acceptor_global],
                 "energyKcal": round(value * HARTREE_TO_KCAL, 6),
@@ -218,6 +413,7 @@ def _compute_channel(
         {
             "index": index_offset + i,
             "label": labels[i],
+            "nboLabel": nbo_labels[i],
             "type": types[i],
             "occupancy": round(float(occupancies[i]), 6),
             "energy": round(float(diagonal[i]), 8),

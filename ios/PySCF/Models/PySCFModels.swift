@@ -1521,6 +1521,8 @@ struct PerturbationInteraction: Identifiable, Hashable {
     var acceptor: Int
     var donorLabel: String
     var acceptorLabel: String
+    var donorNboLabel: String
+    var acceptorNboLabel: String
     var donorType: String
     var acceptorType: String
     var energyKcal: Double
@@ -1538,6 +1540,8 @@ struct PerturbationInteraction: Identifiable, Hashable {
         acceptor = json.integer("acceptor") ?? 0
         donorLabel = json.value("donorLabel") as String? ?? "?"
         acceptorLabel = json.value("acceptorLabel") as String? ?? "?"
+        donorNboLabel = json.value("donorNboLabel") as String? ?? ""
+        acceptorNboLabel = json.value("acceptorNboLabel") as String? ?? ""
         donorType = json.value("donorType") as String? ?? ""
         acceptorType = json.value("acceptorType") as String? ?? ""
         energyKcal = json.number("energyKcal") ?? 0
@@ -1549,10 +1553,18 @@ struct PerturbationInteraction: Identifiable, Hashable {
         gapEv = json.number("gapEv") ?? 0
     }
 
-    /// `O1 lone pair → O1-H3 antibond`, the way the interaction reads in the UI.
+    /// `O1 lone pair → O1-H3 antibond`, kept for legacy contract checks.
     var description: String {
         "\(donorLabel) \(PerturbationInteraction.readable(donorType)) → "
             + "\(acceptorLabel) \(PerturbationInteraction.readable(acceptorType))"
+    }
+
+    /// NBO-style display label, e.g. `n_π(O3) (α) → π*(N1–O2) (α)`.
+    var nboDescription: String {
+        if !donorNboLabel.isEmpty && !acceptorNboLabel.isEmpty {
+            return "\(donorNboLabel) → \(acceptorNboLabel)"
+        }
+        return description
     }
 
     /// The engine's camel-case type names, spaced for display.
@@ -1572,6 +1584,7 @@ struct PerturbationInteraction: Identifiable, Hashable {
 struct PerturbationOrbital: Identifiable, Hashable {
     var index: Int
     var label: String
+    var nboLabel: String
     var type: String
     var occupancy: Double
     var energy: Double
@@ -1581,6 +1594,7 @@ struct PerturbationOrbital: Identifiable, Hashable {
     init(_ json: JSONObject) {
         index = json.integer("index") ?? 0
         label = json.value("label") as String? ?? "?"
+        nboLabel = json.value("nboLabel") as String? ?? ""
         type = json.value("type") as String? ?? ""
         occupancy = json.number("occupancy") ?? 0
         energy = json.number("energy") ?? 0
