@@ -761,11 +761,13 @@ def _project_molecule_2d(
                 d2 = float(np.linalg.norm(xy[i] - xy[j]))
                 if d2 < min_sep:
                     min_sep = d2
-        if min_sep < 0.28 and vt.shape[0] >= 3:
-            # Apply a gentle 22 deg / 16 deg perspective tilt so axial atoms separate cleanly
+        if min_sep < 0.38 and vt.shape[0] >= 3:
+            # Apply an isometric-style 35 deg / 26 deg perspective tilt so octahedral/tetrahedral
+            # axial atoms separate cleanly from the central atom in 2D.
             e1, e2, e3 = vt[0], vt[1], vt[2]
-            t1 = math.cos(0.38) * e1 + math.sin(0.38) * e3
-            t2 = math.cos(0.28) * e2 + math.sin(0.28) * (-math.sin(0.38) * e1 + math.cos(0.38) * e3)
+            a1, a2 = 0.61, 0.46
+            t1 = math.cos(a1) * e1 + math.sin(a1) * e3
+            t2 = math.cos(a2) * e2 + math.sin(a2) * (-math.sin(a1) * e1 + math.cos(a1) * e3)
             xy = np.column_stack([shifted @ t1, shifted @ t2])
 
     span = max(float(np.max(xy[:, 0]) - np.min(xy[:, 0])), float(np.max(xy[:, 1]) - np.min(xy[:, 1])), 1e-6)
@@ -784,7 +786,7 @@ def _project_molecule_2d(
         }
         for a in range(n_at)
     ]
-    skeleton_bonds = [{"i": i, "j": j} for (i, j) in sorted(bonded_orig)]
+    skeleton_bonds = [[int(i), int(j)] for (i, j) in sorted(bonded_orig)]
     return layout_atoms, skeleton_bonds
 
 
