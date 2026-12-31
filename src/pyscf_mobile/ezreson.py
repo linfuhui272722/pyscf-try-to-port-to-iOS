@@ -97,13 +97,17 @@ def _sym_orth_cols(mat: np.ndarray) -> np.ndarray:
 def _solve_simplex_qp(
     g_mat: np.ndarray,
     b_vec: np.ndarray,
-    reg: float = 2.5e-3,
-    diag_weights: np.ndarray | None = None,
+    reg: float = 1.5e-3,
+    log_prior: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Solve min_{w >= 0, sum w = 1} 0.5 w^T (G + reg D) w - b^T w.
+    """Solve min_{w in simplex} 0.5 w^T G w - b^T w + reg * KL(w || q).
 
-    The small diagonal ridge breaks 1-RDM null-space degeneracy while preserving
-    variational optimality and exact symmetry across equivalent Lewis structures.
+    Uses relative entropy (KL divergence) toward the multiplicity-weighted
+    N-electron Slater-projection prior q_k proportional to m_k * |<Psi|Phi_k>|^2
+    in log-odds coordinates via L-BFGS-B. Strictly convex on the simplex,
+    preserving exact point-group symmetry, eliminating pure-quadratic inflation
+    of high-energy structures at w -> 0, and recovering exact independent-plane
+    statistics along 1-RDM linear degeneracies (e.g. N2O, SCN-, CO2, N3-).
     """
     n = len(b_vec)
     if n == 0:
@@ -111,27 +115,51 @@ def _solve_simplex_qp(
     if n == 1:
         return np.array([1.0], dtype=float)
 
-    ridge_diag = np.ones(n, dtype=float) if diag_weights is None else np.asarray(diag_weights, dtype=float)
-    g_reg = 0.5 * (g_mat + g_mat.T) + reg * np.diag(ridge_diag)
-    w0 = np.ones(n, dtype=float) / float(n)
+    g_sym = 0.5 * (g_mat + g_mat.T)
+    if log_prior is None or len(log_prior) != n or not np.all(np.isfinite(log_prior)):
+        log_q = np.full(n, -np.log(float(n)), dtype=float)
+    else:
+        lp = np.asarray(log_prior, dtype=float)
+        lp = lp - float(np.max(lp))
+        lp = np.clip(lp, -30.0, 0.0)
+        log_q = lp - float(np.log(np.sum(np.exp(lp))))
+
+    def _softmax(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        u = np.clip(z, -60.0, 60.0) + log_q
+        u_max = float(np.max(u))
+        ex = np.exp(u - u_max)
+        z_sum = float(np.sum(ex))
+        w = ex / z_sum
+        log_w_over_q = np.clip(z, -60.0, 60.0) - (u_max + float(np.log(z_sum)))
+        return w, log_w_over_q
+
+    def _obj(z: np.ndarray) -> float:
+        w, log_w_over_q = _softmax(z)
+        gw = g_sym @ w
+        gauge = 1e-8 * float(np.sum(z) ** 2)
+        return 0.5 * float(w @ gw) - float(b_vec @ w) + reg * float(np.sum(w * log_w_over_q)) + gauge
+
+    def _grad(z: np.ndarray) -> np.ndarray:
+        w, log_w_over_q = _softmax(z)
+        gw = g_sym @ w
+        g_w = gw - b_vec + reg * (log_w_over_q + 1.0)
+        g_z = w * (g_w - float(w @ g_w))
+        return g_z + 2e-8 * float(np.sum(z))
+
     res = minimize(
-        lambda w: 0.5 * float(w @ g_reg @ w) - float(b_vec @ w),
-        w0,
-        jac=lambda w: g_reg @ w - b_vec,
-        method="SLSQP",
-        bounds=[(0.0, 1.0)] * n,
-        constraints=[
-            {
-                "type": "eq",
-                "fun": lambda w: float(np.sum(w)) - 1.0,
-                "jac": lambda w: np.ones(n, dtype=float),
-            }
-        ],
-        options={"ftol": 1e-12, "maxiter": 800},
+        _obj,
+        np.zeros(n, dtype=float),
+        jac=_grad,
+        method="BFGS",
+        options={"gtol": 1e-10, "maxiter": 600},
     )
-    w = np.clip(np.asarray(res.x, dtype=float), 0.0, 1.0)
+    u = np.asarray(res.x, dtype=float) + log_q
+    u = u - float(np.max(u))
+    w = np.exp(u)
+    w = w / float(np.sum(w))
+    w[w < 1e-9] = 0.0
     total = float(np.sum(w))
-    return w / total if total > 1e-12 else w0
+    return w / total if total > 1e-12 else np.exp(log_q)
 
 
 def _build_lewis_orbs_variants(
@@ -540,15 +568,19 @@ def _run_nrt_spin_channel(
             continue
         b_vals: list[float] = []
         proj_vals: list[float] = []
+        log_proj_vals: list[float] = []
         e_vals: list[float] = []
         for c_g in variants:
             ov = c_val.T @ c_g
             b_vals.append(float(np.sum(ov * ov)))
-            proj_vals.append(
-                float(abs(np.linalg.det(ov)) ** 2)
-                if ov.shape[0] == ov.shape[1] and ov.shape[0] > 0
-                else 0.0
-            )
+            if ov.shape[0] == ov.shape[1] and ov.shape[0] > 0:
+                sign, logabsdet = np.linalg.slogdet(ov)
+                lp_val = 2.0 * float(logabsdet) if sign != 0.0 and np.isfinite(logabsdet) else -60.0
+                proj_vals.append(float(np.exp(lp_val)) if lp_val > -700.0 else 0.0)
+                log_proj_vals.append(lp_val)
+            else:
+                proj_vals.append(0.0)
+                log_proj_vals.append(-60.0)
             e_vals.append(e_scale * float(np.trace(c_g.T @ f_nao @ c_g)))
         grouped.append(
             {
@@ -556,6 +588,7 @@ def _run_nrt_spin_channel(
                 "variants": variants,
                 "b_overlap": float(np.mean(b_vals)),
                 "projection": float(np.mean(proj_vals)),
+                "log_prior": float(np.log(float(len(variants))) + np.mean(log_proj_vals)),
                 "energy_au": float(np.mean(e_vals)),
             }
         )
@@ -594,18 +627,10 @@ def _run_nrt_spin_channel(
             val = acc / float(ni * len(vj))
             g_mat[i, j] = g_mat[j, i] = val
 
-    # Use bounded inverse-Slater-projection diagonal ridge to break exact 1-RDM
-    # null-space degeneracies in favor of higher-projection structures while
-    # keeping symmetry-equivalent structures strictly equal.
-    p_max = float(np.max(proj_arr)) if len(proj_arr) > 0 else 0.0
-    if p_max > 1e-12:
-        p_rel = np.clip(proj_arr / p_max, 0.05, 1.0)
-        diag_w = 1.0 / p_rel
-        diag_w = diag_w / float(np.mean(diag_w))
-    else:
-        diag_w = None
-
-    w_merged = _solve_simplex_qp(g_mat, b_arr, reg=2.5e-3, diag_weights=diag_w)
+    # Break exact 1-RDM null-space degeneracies via KL divergence to the
+    # multiplicity-weighted N-electron Slater-projection prior (q_k ~ m_k * P_k).
+    log_prior_arr = np.array([g["log_prior"] for g in grouped], dtype=float)
+    w_merged = _solve_simplex_qp(g_mat, b_arr, reg=1.5e-3, log_prior=log_prior_arr)
 
     # Compute overall density-matrix reproducibility: 1 - ||P - sum w P_k||_F^2 / (2 * n_orbs)
     quad_err = max(0.0, float(n_orbs) - 2.0 * float(b_arr @ w_merged) + float(w_merged @ g_mat @ w_merged))
