@@ -7,6 +7,7 @@ import SwiftUI
 
 struct BuilderView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var showRawXYZ = false
 
     var body: some View {
         ScrollView {
@@ -39,14 +40,12 @@ struct BuilderView: View {
                 ? LF("builder.preview.titled", model.geometry!.formula)
                 : L("builder.preview.title"),
               systemImage: "cube.transparent") {
-            MoleculeView(geometry: model.geometry, elementTable: model.elements)
-                .frame(height: 280)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(alignment: .bottomTrailing) {
-                    Text(L("builder.preview.hint"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(8)
+            MoleculeEditorView(editor: model.editor)
+                .onAppear {
+                    model.editor.syncFromExternal(atomSpec: model.atomSpec, elements: model.elements)
+                }
+                .onChange(of: model.atomSpec) { newSpec in
+                    model.editor.syncFromExternal(atomSpec: newSpec, elements: model.elements)
                 }
         }
     }
@@ -91,21 +90,24 @@ struct BuilderView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L("builder.atomSpec")).font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $model.atomSpec)
-                    .font(.system(.footnote, design: .monospaced))
-                    .frame(minHeight: 90)
-                    .padding(6)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-                    .disableAutocorrection(true)
-                    .onChange(of: model.atomSpec) { _ in
-                        Task { await model.refreshGeometry() }
-                    }
-                Text(L("builder.atomSpec.hint"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            DisclosureGroup(L("builder.atomSpec"), isExpanded: $showRawXYZ) {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextEditor(text: $model.atomSpec)
+                        .font(.system(.footnote, design: .monospaced))
+                        .frame(minHeight: 90)
+                        .padding(6)
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .disableAutocorrection(true)
+                        .onChange(of: model.atomSpec) { _ in
+                            Task { await model.refreshGeometry() }
+                        }
+                    Text(L("builder.atomSpec.hint"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 6)
             }
+            .font(.caption)
         }
     }
 

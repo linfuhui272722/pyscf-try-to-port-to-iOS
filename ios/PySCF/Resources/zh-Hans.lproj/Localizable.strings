@@ -323,3 +323,26 @@
 "results.resonance.other" = "其他";
 "results.resonance.details" = "查看完整数据表与键级列表";
 "results.resonance.legend" = "双/三线 = π 键 · •• = 孤对 · • = 单电子 · +/- = 形式电荷";
+
+/* Interactive 3D Molecule Builder (WebMO-style) */
+"editor.tool.build" = "绘制";
+"editor.tool.element" = "元素";
+"editor.tool.select" = "选择";
+"editor.tool.charge" = "电荷";
+"editor.tool.rotate" = "旋转";
+"editor.tool.cleanup" = "清理";
+"editor.emptyHint" = "轻点空白放置原子，在两原子间拖拽即可连键";
+"editor.hint.build" = "点空白放原子 · 原子间拖拽连键/升级键级(1/2/3) · 拖向空白自动连新原子";
+"editor.hint.select" = "点原子选中/调电荷/删除 · 拖拽移动原子 · 点化学键切换键级";
+"editor.hint.rotate" = "单指拖拽 3D 旋转 · 双指缩放视角";
+"editor.totalCharge" = "总电荷 %@";
+"editor.cleanup.addedH" = "已自动补全 %d 个氢并优化构型";
+"editor.cleanup.done" = "已按键级优化键长与键角";
+"editor.ptable.title" = "元素周期表";
+"editor.ptable.common" = "常用元素";
+"editor.ptable.full" = "完整元素周期表";
+"editor.charge.title" = "形式电荷";
+"editor.charge.subtitle" = "设置该原子的形式电荷，并同步更新分子总电荷";
+"editor.done" = "完成";
+"editor.cancel" = "取消";
+"editor.apply" = "应用";

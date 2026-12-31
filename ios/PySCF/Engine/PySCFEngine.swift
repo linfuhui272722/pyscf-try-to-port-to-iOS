@@ -473,4 +473,34 @@ struct PySCFEngine {
             ]))
         }
     }
+
+    /// Cleans up a sketched 3D molecule: adds missing hydrogens from valence +
+    /// formal charge and relaxes bond lengths/angles into a 3D geometry.
+    func cleanupMolecule(
+        atoms: [EditorAtom],
+        bonds: [EditorBond],
+        addHydrogens: Bool = true
+    ) async throws -> CleanupResult {
+        let atomPayload: [[String: Any]] = atoms.map { a in
+            [
+                "symbol": a.symbol,
+                "xyz": [a.x, a.y, a.z],
+                "formalCharge": a.formalCharge,
+            ]
+        }
+        let bondPayload: [[String: Any]] = bonds.map { b in
+            [
+                "i": b.i,
+                "j": b.j,
+                "order": b.order,
+            ]
+        }
+        return try await run {
+            CleanupResult(try call("cleanup_molecule", [
+                "atoms": atomPayload,
+                "bonds": bondPayload,
+                "addHydrogens": addHydrogens,
+            ]))
+        }
+    }
 }

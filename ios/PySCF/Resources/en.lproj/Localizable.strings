@@ -323,3 +323,26 @@
 "results.resonance.other" = "Other";
 "results.resonance.details" = "Numeric table & bond orders";
 "results.resonance.legend" = "Double/triple = π bonds · •• = lone pair · • = radical · +/- = formal charge";
+
+/* Interactive 3D Molecule Builder (WebMO-style) */
+"editor.tool.build" = "Build";
+"editor.tool.element" = "Element";
+"editor.tool.select" = "Select";
+"editor.tool.charge" = "Charge";
+"editor.tool.rotate" = "Rotate";
+"editor.tool.cleanup" = "Clean";
+"editor.emptyHint" = "Tap to place an atom, or drag between atoms to bond";
+"editor.hint.build" = "Tap space to place atom · Drag atom→atom to bond (1/2/3) · Drag to space for bonded atom";
+"editor.hint.select" = "Tap atom to select/charge/delete · Drag atom to move · Tap bond to cycle order";
+"editor.hint.rotate" = "Drag to rotate in 3D · Pinch to zoom";
+"editor.totalCharge" = "Total charge %@";
+"editor.cleanup.addedH" = "Cleaned (+%d H)";
+"editor.cleanup.done" = "Geometry cleaned";
+"editor.ptable.title" = "Periodic Table";
+"editor.ptable.common" = "Common Elements";
+"editor.ptable.full" = "All Elements";
+"editor.charge.title" = "Formal Charge";
+"editor.charge.subtitle" = "Sets this atom's formal charge and updates molecular total charge";
+"editor.done" = "Done";
+"editor.cancel" = "Cancel";
+"editor.apply" = "Apply";

@@ -85,6 +85,7 @@ def capabilities() -> dict:
             "optimise",
             "orbital_surface",
             "density_surface",
+            "cleanup_molecule",
             "openmp",
             "threads",
         ],

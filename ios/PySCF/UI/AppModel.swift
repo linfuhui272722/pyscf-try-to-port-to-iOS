@@ -206,6 +206,7 @@ final class AppModel: ObservableObject {
     @Published var screen: Screen = .builder
 
     @Published var atomSpec: String = "O 0 0 0; H 0 0 0.9584; H 0 0.9267 -0.2421"
+    let editor = MoleculeEditorState()
     @Published var calculation: CalculationKind = .scf
     @Published var basis: String = "sto-3g"
     @Published var periodicBasis: String = "gth-szv"
@@ -679,6 +680,7 @@ final class AppModel: ObservableObject {
             }
             catalog = try await engine.presets()
             elements = try await engine.elements()
+            editor.syncFromExternal(atomSpec: atomSpec, elements: elements)
             await refreshGeometry()
             await restoreThreadPreference()
         } catch {
@@ -1381,5 +1383,17 @@ final class AppModel: ObservableObject {
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         errorMessage = message
         log("error: \(message)")
+    }
+
+    /// Calls the Python builder cleanup engine (auto-H + VSEPR 3D relaxation).
+    func cleanupMolecule(atoms: [EditorAtom], bonds: [EditorBond]) async -> CleanupResult? {
+        do {
+            let result = try await engine.cleanupMolecule(atoms: atoms, bonds: bonds, addHydrogens: true)
+            errorMessage = nil
+            return result
+        } catch {
+            report(error)
+            return nil
+        }
     }
 }

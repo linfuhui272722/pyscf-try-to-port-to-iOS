@@ -22,6 +22,7 @@ import time
 import traceback
 from typing import Any, Iterable
 
+from .builder import cleanup_molecule as run_cleanup_molecule
 from . import core_orbitals, e2 as e2_module, ezreson as ezreson_module, geometry, localized_orbitals, natural_orbitals, orbital_localization, orbital_surface, periodic
 from .diaglog import crash_probe, get_logger
 
@@ -2406,6 +2407,7 @@ def dispatch(method: str, params: dict) -> dict:
         "optimise": run_geometry_optimisation,
         "orbital_surface": run_orbital_surface,
         "density_surface": run_density_surface,
+        "cleanup_molecule": run_cleanup_molecule,
     }
     if method not in handlers:
         raise ValueError(f"unknown method: {method!r}")
