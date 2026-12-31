@@ -234,40 +234,43 @@ private struct ResonanceHybridCanvas: View {
                 let t2 = vis.trimRadius(for: bond.j, fontSize: f2)
                 let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
 
-                let bo = boByPair[bond]?.totalOrder ?? 1.0
-                let piBo = boByPair[bond]?.resonanceOrder ?? 0.0
-                let lineColor: Color = piBo > 0.08
-                    ? Color(red: 0.18, green: 0.49, blue: 0.96).opacity(min(1.0, 0.42 + piBo * 0.78))
+                let entry = boByPair[bond]
+                let bo = entry?.totalOrder ?? 1.0
+                let extraOrder = result.isPiSubsystem ? (entry?.resonanceOrder ?? 0.0) : max(0.0, bo - 1.0)
+                let isActiveBond = entry != nil && (result.isPiSubsystem ? (entry!.resonanceOrder >= 0.05) : true)
+                let lineColor: Color = isActiveBond
+                    ? Color(red: 0.18, green: 0.49, blue: 0.96).opacity(min(1.0, 0.48 + min(bo, 2.0) * 0.26))
                     : Color.primary.opacity(0.60)
                 let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j)
 
-                if piBo >= 1.25 {
+                if extraOrder >= 1.25 {
                     drawTripleBond(
                         context: &context, p1: q1, p2: q2,
                         baseWidth: 1.8,
-                        accentWidth: CGFloat(1.3 + min(piBo - 1.0, 1.0) * 1.1),
+                        accentWidth: CGFloat(1.3 + min(extraOrder - 1.0, 1.0) * 1.1),
                         offset: 4.0,
                         baseColor: Color.primary.opacity(0.72),
                         accentColor: lineColor,
-                        dashedOuter: piBo < 1.65
+                        dashedOuter: extraOrder < 1.65
                     )
-                } else if piBo > 0.15 {
+                } else if extraOrder > 0.15 {
                     drawDoubleBond(
                         context: &context, p1: q1, p2: q2,
                         baseWidth: 2.0,
-                        accentWidth: CGFloat(1.2 + min(piBo, 1.0) * 1.6),
+                        accentWidth: CGFloat(1.2 + min(extraOrder, 1.0) * 1.6),
                         offset: skeletalPair ? 5.0 : 3.4,
                         baseColor: Color.primary.opacity(0.72),
                         accentColor: lineColor,
-                        dashedAccent: piBo < 0.45,
+                        dashedAccent: extraOrder < 0.45,
                         inwardCentroid: skeletalPair ? centroid : nil
                     )
                 } else {
                     var path = Path()
                     path.move(to: q1)
                     path.addLine(to: q2)
+                    let isPartial = isActiveBond && !result.isPiSubsystem && bo < 0.85
                     context.stroke(path, with: .color(lineColor),
-                                   style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                                   style: StrokeStyle(lineWidth: isPartial ? 2.1 : 2.0, lineCap: .round))
                 }
 
                 // Draw bond-order badge on bonds in the resonance subsystem
@@ -488,9 +491,14 @@ private struct ResonanceLewisCanvas: View {
                 let (q1, q2) = trimmedSegment(p1: p1, p2: p2, trim1: t1, trim2: t2)
                 let skeletalPair = !vis.showsLabel(for: bond.i) && !vis.showsLabel(for: bond.j)
 
-                let piCount = bondCounts[bond] ?? 0
+                let rawCount = bondCounts[bond] ?? 0
                 let hasHalf = halfSet.contains(bond)
-                if result.isPiSubsystem && (piCount >= 2 || (piCount == 1 && hasHalf)) {
+                let isSub = (vis.atomByIdx[bond.i]?.inSubsystem ?? false) && (vis.atomByIdx[bond.j]?.inSubsystem ?? false)
+                // Total integer bond order: in legacy pi-only mode, skeleton adds +1 sigma;
+                // in unified general NRT mode (isPiSubsystem == false), rawCount IS the total bond order.
+                let totalFull = result.isPiSubsystem ? (1 + rawCount) : rawCount
+
+                if totalFull >= 3 || (totalFull == 2 && hasHalf) {
                     drawTripleBond(
                         context: &context, p1: q1, p2: q2,
                         baseWidth: 1.7,
@@ -498,9 +506,9 @@ private struct ResonanceLewisCanvas: View {
                         offset: 3.7,
                         baseColor: Color.primary.opacity(0.75),
                         accentColor: accent,
-                        dashedOuter: piCount < 2
+                        dashedOuter: totalFull < 3
                     )
-                } else if result.isPiSubsystem && (piCount == 1 || hasHalf) {
+                } else if totalFull == 2 || (totalFull == 1 && hasHalf) {
                     drawDoubleBond(
                         context: &context, p1: q1, p2: q2,
                         baseWidth: 1.9,
@@ -508,27 +516,47 @@ private struct ResonanceLewisCanvas: View {
                         offset: skeletalPair ? 4.8 : 3.2,
                         baseColor: Color.primary.opacity(0.75),
                         accentColor: accent,
-                        dashedAccent: piCount == 0,
+                        dashedAccent: totalFull < 2,
                         inwardCentroid: skeletalPair ? centroid : nil
                     )
-                } else {
-                    let isSub = (vis.atomByIdx[bond.i]?.inSubsystem ?? false) && (vis.atomByIdx[bond.j]?.inSubsystem ?? false)
+                } else if totalFull == 1 {
                     var path = Path()
                     path.move(to: q1)
                     path.addLine(to: q2)
-                    if !result.isPiSubsystem && piCount >= 1 {
-                        context.stroke(path, with: .color(accent),
-                                       style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    } else if !result.isPiSubsystem && hasHalf {
-                        context.stroke(path, with: .color(accent.opacity(0.85)),
-                                       style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [4, 2.5]))
+                    let col: Color
+                    let lw: CGFloat
+                    if !result.isPiSubsystem && isSub {
+                        col = vis.isOrganicSkeletal ? Color.primary.opacity(0.78) : accent
+                        lw = vis.isOrganicSkeletal ? 1.85 : 2.15
                     } else {
-                        let col = vis.isOrganicSkeletal
+                        col = vis.isOrganicSkeletal
                             ? Color.primary.opacity(isSub ? 0.72 : 0.45)
-                            : Color.secondary.opacity(isSub ? 0.45 : 0.30)
-                        context.stroke(path, with: .color(col),
-                                       style: StrokeStyle(lineWidth: vis.isOrganicSkeletal ? 1.8 : (isSub ? 1.4 : 1.1), lineCap: .round))
+                            : Color.secondary.opacity(isSub ? 0.55 : 0.35)
+                        lw = vis.isOrganicSkeletal ? 1.8 : (isSub ? 1.5 : 1.1)
                     }
+                    context.stroke(path, with: .color(col),
+                                   style: StrokeStyle(lineWidth: lw, lineCap: .round))
+                } else if hasHalf {
+                    var path = Path()
+                    path.move(to: q1)
+                    path.addLine(to: q2)
+                    context.stroke(path, with: .color(accent.opacity(0.85)),
+                                   style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [4, 2.5]))
+                } else if isSub {
+                    // Ionic / no-bond pair inside active resonance subsystem (e.g. S2+ ... F- in SF6):
+                    // draw a very faint dotted geometric guide so molecular shape stays clear.
+                    var path = Path()
+                    path.move(to: q1)
+                    path.addLine(to: q2)
+                    context.stroke(path, with: .color(Color.secondary.opacity(0.22)),
+                                   style: StrokeStyle(lineWidth: 1.0, lineCap: .round, dash: [2.5, 3.0]))
+                } else {
+                    var path = Path()
+                    path.move(to: q1)
+                    path.addLine(to: q2)
+                    let col = vis.isOrganicSkeletal ? Color.primary.opacity(0.45) : Color.secondary.opacity(0.30)
+                    context.stroke(path, with: .color(col),
+                                   style: StrokeStyle(lineWidth: vis.isOrganicSkeletal ? 1.8 : 1.1, lineCap: .round))
                 }
             }
 
